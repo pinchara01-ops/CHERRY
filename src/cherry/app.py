@@ -6,6 +6,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from cherry.desktop.hotkeys import WindowsGlobalHotkey
 from cherry.integrations.registry import McpRegistry
+from cherry.providers.registry import ProviderRegistry
 from cherry.ui.main_window import CherryMainWindow
 
 
@@ -34,7 +35,8 @@ def run() -> int:
     application.setWindowIcon(_cherry_icon())
 
     registry = McpRegistry()
-    window = CherryMainWindow(registry)
+    provider_registry = ProviderRegistry()
+    window = CherryMainWindow(registry, provider_registry)
     hotkey = WindowsGlobalHotkey(application, window.summon_cursor_palette)
     hotkey_registered = hotkey.register()
     application.aboutToQuit.connect(hotkey.unregister)

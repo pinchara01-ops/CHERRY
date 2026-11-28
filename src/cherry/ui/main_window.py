@@ -25,6 +25,9 @@ from cherry.desktop.overlay import CursorCompanionOverlay
 from cherry.desktop.windows import ActiveWindow, get_active_window
 from cherry.integrations.client import McpProbeResult, probe_server_safely
 from cherry.integrations.registry import McpRegistry
+from cherry.providers.models import ProviderKind
+from cherry.providers.registry import ProviderRegistry
+from cherry.ui.add_provider_dialog import AddProviderDialog
 from cherry.ui.add_server_dialog import AddServerDialog
 from cherry.ui.cursor_palette import CursorPalette
 
@@ -34,9 +37,14 @@ class ProbeSignals(QObject):
 
 
 class CherryMainWindow(QMainWindow):
-    def __init__(self, registry: McpRegistry) -> None:
+    def __init__(
+        self,
+        registry: McpRegistry,
+        provider_registry: ProviderRegistry | None = None,
+    ) -> None:
         super().__init__()
         self.registry = registry
+        self.provider_registry = provider_registry or ProviderRegistry()
         self.overlay = CursorCompanionOverlay()
         self.cursor_palette = CursorPalette()
         self.cursor_palette.submitted.connect(self._receive_cursor_prompt)
@@ -51,6 +59,7 @@ class CherryMainWindow(QMainWindow):
 
         tabs = QTabWidget()
         tabs.addTab(self._build_companion_tab(), "Companion")
+        tabs.addTab(self._build_models_tab(), "Models")
         tabs.addTab(self._build_mcp_tab(), "MCP Hub")
         self.setCentralWidget(tabs)
 
@@ -58,6 +67,7 @@ class CherryMainWindow(QMainWindow):
         self.active_window_timer.timeout.connect(self._refresh_active_window)
         self.active_window_timer.start(750)
         self._refresh_active_window()
+        self._refresh_provider_table()
         self._refresh_server_table()
 
     def _apply_palette(self) -> None:
@@ -173,6 +183,48 @@ class CherryMainWindow(QMainWindow):
         layout.addLayout(buttons)
         return page
 
+    def _build_models_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        heading = QLabel("Models")
+        heading.setStyleSheet("font-size: 24px; font-weight: 650;")
+        description = QLabel(
+            "Use a cloud model with your own API key, or run a local model through Ollama. "
+            "Cloud keys are stored in Windows Credential Manager, never in CHERRY's JSON files."
+        )
+        description.setWordWrap(True)
+
+        self.provider_table = QTableWidget(0, 4)
+        self.provider_table.setHorizontalHeaderLabels(
+            ["Provider", "Model", "Endpoint", "Credentials"]
+        )
+        self.provider_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch
+        )
+        self.provider_table.horizontalHeader().setSectionResizeMode(
+            2, QHeaderView.ResizeMode.Stretch
+        )
+        self.provider_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.provider_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+
+        buttons = QHBoxLayout()
+        add_button = QPushButton("Connect model")
+        add_button.clicked.connect(self._add_provider)
+        remove_button = QPushButton("Remove")
+        remove_button.clicked.connect(self._remove_selected_provider)
+        buttons.addWidget(add_button)
+        buttons.addWidget(remove_button)
+        buttons.addStretch()
+
+        layout.addWidget(heading)
+        layout.addWidget(description)
+        layout.addWidget(self.provider_table)
+        layout.addLayout(buttons)
+        return page
+
     def _refresh_active_window(self) -> None:
         active_window = get_active_window()
         if active_window and active_window.handle != int(self.winId()):
@@ -227,6 +279,55 @@ class CherryMainWindow(QMainWindow):
         if dialog.exec():
             self.registry.upsert(dialog.server_config())
             self._refresh_server_table()
+
+    def _add_provider(self) -> None:
+        dialog = AddProviderDialog(self)
+        if dialog.exec():
+            self.provider_registry.upsert(dialog.provider_config(), dialog.api_key())
+            self._refresh_provider_table()
+
+    def _selected_provider_id(self) -> str | None:
+        row = self.provider_table.currentRow()
+        if row < 0:
+            return None
+        item = self.provider_table.item(row, 0)
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def _remove_selected_provider(self) -> None:
+        provider_id = self._selected_provider_id()
+        provider = self.provider_registry.get(provider_id) if provider_id else None
+        if not provider:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Remove model provider",
+            f"Remove {provider.name}? Its saved API key will also be deleted.",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.provider_registry.remove(provider.id)
+            self._refresh_provider_table()
+
+    def _refresh_provider_table(self) -> None:
+        providers = self.provider_registry.list_providers()
+        self.provider_table.setRowCount(len(providers))
+        for row, provider in enumerate(providers):
+            name_item = QTableWidgetItem(provider.name)
+            name_item.setData(Qt.ItemDataRole.UserRole, provider.id)
+            model_item = QTableWidgetItem(provider.model)
+            endpoint_item = QTableWidgetItem(provider.base_url or "Provider default")
+            if provider.kind is ProviderKind.OLLAMA:
+                credential_status = "Not required"
+            else:
+                credential_status = (
+                    "Stored securely"
+                    if self.provider_registry.has_credentials(provider.id)
+                    else "Missing"
+                )
+            credentials_item = QTableWidgetItem(credential_status)
+            for column, item in enumerate(
+                [name_item, model_item, endpoint_item, credentials_item]
+            ):
+                self.provider_table.setItem(row, column, item)
 
     def _selected_server_id(self) -> str | None:
         row = self.server_table.currentRow()

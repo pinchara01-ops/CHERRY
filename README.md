@@ -16,6 +16,8 @@ This repository currently contains the desktop foundation:
 - Clicky-inspired transparent cursor companion overlay
 - Cursor-side prompt palette summoned with `Ctrl+Alt+Space`
 - Explain, Guide, and Act mode state
+- Cloud-model onboarding with API keys stored in Windows Credential Manager
+- Local Ollama onboarding without an API key
 - Persistent MCP server registry
 - Add-local-server and add-remote-server flows
 - Live MCP connection testing and tool discovery
