@@ -20,19 +20,19 @@ from cherry.providers.models import ModelProviderConfig, ProviderKind
 PROVIDER_DEFAULTS = {
     ProviderKind.OPENAI: {
         "name": "OpenAI",
-        "model": "gpt-5",
+        "model": "gpt-6.2-astra",
         "base_url": "https://api.openai.com/v1",
         "key_url": "https://platform.openai.com/api-keys",
     },
     ProviderKind.ANTHROPIC: {
         "name": "Anthropic",
-        "model": "claude-sonnet",
+        "model": "claude-opus-5-5",
         "base_url": "https://api.anthropic.com",
         "key_url": "https://console.anthropic.com/settings/keys",
     },
     ProviderKind.OLLAMA: {
         "name": "Local Ollama",
-        "model": "qwen3:8b",
+        "model": "qwen3",
         "base_url": "http://127.0.0.1:11434",
         "key_url": "https://ollama.com/download/windows",
     },

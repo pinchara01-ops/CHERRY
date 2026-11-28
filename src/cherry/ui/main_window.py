@@ -1,10 +1,14 @@
 import asyncio
+import json
 import threading
+from dataclasses import dataclass
+from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QHBoxLayout,
     QHeaderView,
@@ -20,20 +24,56 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from cherry.core.agent import AgentRunner
 from cherry.core.models import InteractionMode
+from cherry.core.tools import AgentResult, ToolDefinition
+from cherry.desktop.automation import DesktopToolExecutor, WindowsAutomation
 from cherry.desktop.overlay import CursorCompanionOverlay
 from cherry.desktop.windows import ActiveWindow, get_active_window
+from cherry.integrations.catalog import build_tool_catalog
 from cherry.integrations.client import McpProbeResult, probe_server_safely
+from cherry.integrations.executor import CompositeToolExecutor
 from cherry.integrations.registry import McpRegistry
+from cherry.providers.client import ProviderProbeResult, create_model_session, probe_provider
 from cherry.providers.models import ProviderKind
 from cherry.providers.registry import ProviderRegistry
+from cherry.providers.transcription import transcribe_audio
 from cherry.ui.add_provider_dialog import AddProviderDialog
 from cherry.ui.add_server_dialog import AddServerDialog
 from cherry.ui.cursor_palette import CursorPalette
+from cherry.voice import VoiceRecorder
 
 
 class ProbeSignals(QObject):
     finished = Signal(object)
+
+
+class ProviderProbeSignals(QObject):
+    finished = Signal(object)
+
+
+class AgentSignals(QObject):
+    progress = Signal(str)
+    finished = Signal(object)
+    failed = Signal(str)
+    approval_requested = Signal(object)
+    guide_requested = Signal(int, int, str)
+    transcription_finished = Signal(str)
+    transcription_failed = Signal(str)
+
+
+@dataclass(slots=True)
+class ApprovalRequest:
+    tool: ToolDefinition
+    arguments: dict
+    completed: threading.Event
+    approved: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AgentRunOutcome:
+    result: AgentResult
+    warnings: tuple[str, ...]
 
 
 class CherryMainWindow(QMainWindow):
@@ -50,8 +90,23 @@ class CherryMainWindow(QMainWindow):
         self.cursor_palette.submitted.connect(self._receive_cursor_prompt)
         self.active_window: ActiveWindow | None = None
         self.probe_results: dict[str, McpProbeResult] = {}
+        self.provider_probe_results: dict[str, ProviderProbeResult] = {}
         self.probe_signals = ProbeSignals(self)
         self.probe_signals.finished.connect(self._probe_finished)
+        self.provider_probe_signals = ProviderProbeSignals(self)
+        self.provider_probe_signals.finished.connect(self._provider_probe_finished)
+        self.agent_signals = AgentSignals(self)
+        self.agent_signals.finished.connect(self._agent_finished)
+        self.agent_signals.failed.connect(self._agent_failed)
+        self.agent_signals.approval_requested.connect(self._handle_approval_request)
+        self.agent_signals.guide_requested.connect(self._show_agent_guidance)
+        self.agent_signals.transcription_finished.connect(self._transcription_finished)
+        self.agent_signals.transcription_failed.connect(self._transcription_failed)
+        self.agent_running = False
+        self.voice_recorder = VoiceRecorder(self)
+        self.voice_recorder.recording_started.connect(self._voice_recording_started)
+        self.voice_recorder.recording_finished.connect(self._voice_recording_finished)
+        self.voice_recorder.error.connect(self._transcription_failed)
 
         self.setWindowTitle("CHERRY")
         self.resize(920, 620)
@@ -62,6 +117,8 @@ class CherryMainWindow(QMainWindow):
         tabs.addTab(self._build_models_tab(), "Models")
         tabs.addTab(self._build_mcp_tab(), "MCP Hub")
         self.setCentralWidget(tabs)
+
+        self.agent_signals.progress.connect(self._agent_progress)
 
         self.active_window_timer = QTimer(self)
         self.active_window_timer.timeout.connect(self._refresh_active_window)
@@ -103,6 +160,16 @@ class CherryMainWindow(QMainWindow):
             self.mode_input.addItem(mode.value.title(), mode)
         mode_row.addWidget(mode_label)
         mode_row.addWidget(self.mode_input)
+        provider_label = QLabel("Model")
+        self.provider_input = QComboBox()
+        mode_row.addWidget(provider_label)
+        mode_row.addWidget(self.provider_input, 1)
+        self.screenshot_input = QCheckBox("Include window screenshot")
+        self.screenshot_input.setChecked(True)
+        self.screenshot_input.setToolTip(
+            "The active-window image is sent to the selected model provider."
+        )
+        mode_row.addWidget(self.screenshot_input)
         mode_row.addStretch()
 
         self.prompt_input = QTextEdit()
@@ -112,19 +179,30 @@ class CherryMainWindow(QMainWindow):
         self.prompt_input.setMaximumHeight(150)
 
         action_row = QHBoxLayout()
+        self.run_button = QPushButton("Run with CHERRY")
+        self.run_button.clicked.connect(self._run_prompt)
+        self.voice_button = QPushButton("Start voice")
+        self.voice_button.setToolTip(
+            "Click to start, then click again to stop and transcribe with OpenAI."
+        )
+        self.voice_button.clicked.connect(self._toggle_voice_recording)
         test_cursor_button = QPushButton("Test cursor companion")
         test_cursor_button.clicked.connect(self._show_cursor_demo)
         inspect_button = QPushButton("Inspect available MCPs")
         inspect_button.clicked.connect(self._show_matching_servers)
+        action_row.addWidget(self.run_button)
+        action_row.addWidget(self.voice_button)
         action_row.addWidget(test_cursor_button)
         action_row.addWidget(inspect_button)
         action_row.addStretch()
 
-        self.status_label = QLabel(
-            "Desktop shell ready. Live model and MCP sessions are the next milestone."
-        )
+        self.status_label = QLabel("Ready. Choose a model, mode, and request.")
         self.status_label.setWordWrap(True)
         self.status_label.setStyleSheet("padding: 12px; color: #ffd0da;")
+
+        self.response_view = QTextEdit()
+        self.response_view.setReadOnly(True)
+        self.response_view.setPlaceholderText("CHERRY's response and executed steps appear here.")
 
         layout.addWidget(title)
         layout.addWidget(subtitle)
@@ -134,7 +212,7 @@ class CherryMainWindow(QMainWindow):
         layout.addWidget(self.prompt_input)
         layout.addLayout(action_row)
         layout.addWidget(self.status_label)
-        layout.addStretch()
+        layout.addWidget(self.response_view, 1)
         return page
 
     def _build_mcp_tab(self) -> QWidget:
@@ -195,9 +273,9 @@ class CherryMainWindow(QMainWindow):
         )
         description.setWordWrap(True)
 
-        self.provider_table = QTableWidget(0, 4)
+        self.provider_table = QTableWidget(0, 5)
         self.provider_table.setHorizontalHeaderLabels(
-            ["Provider", "Model", "Endpoint", "Credentials"]
+            ["Provider", "Model", "Endpoint", "Credentials", "Status"]
         )
         self.provider_table.horizontalHeader().setSectionResizeMode(
             0, QHeaderView.ResizeMode.Stretch
@@ -213,9 +291,12 @@ class CherryMainWindow(QMainWindow):
         buttons = QHBoxLayout()
         add_button = QPushButton("Connect model")
         add_button.clicked.connect(self._add_provider)
+        self.test_provider_button = QPushButton("Test connection")
+        self.test_provider_button.clicked.connect(self._test_selected_provider)
         remove_button = QPushButton("Remove")
         remove_button.clicked.connect(self._remove_selected_provider)
         buttons.addWidget(add_button)
+        buttons.addWidget(self.test_provider_button)
         buttons.addWidget(remove_button)
         buttons.addStretch()
 
@@ -251,13 +332,250 @@ class CherryMainWindow(QMainWindow):
     def _receive_cursor_prompt(self, prompt: str, mode: InteractionMode) -> None:
         self.prompt_input.setPlainText(prompt)
         self.mode_input.setCurrentIndex(self.mode_input.findData(mode))
-        active_app = self.active_window.executable_name if self.active_window else "current app"
-        self.status_label.setText(
-            f"Captured a {mode.value.title()} request for {active_app}. "
-            "Model execution will be connected in the next milestone."
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._run_prompt()
+
+    def _run_prompt(self) -> None:
+        if self.agent_running:
+            return
+        prompt = self.prompt_input.toPlainText().strip()
+        if not prompt:
+            QMessageBox.information(self, "Run CHERRY", "Enter a request first.")
+            return
+        provider_id = self.provider_input.currentData()
+        provider = self.provider_registry.get(provider_id) if provider_id else None
+        if not provider:
+            QMessageBox.warning(
+                self,
+                "No model connected",
+                "Connect OpenAI, Anthropic, or local Ollama in the Models tab first.",
+            )
+            return
+        if not self.provider_registry.has_credentials(provider.id):
+            QMessageBox.warning(
+                self,
+                "Missing credentials",
+                f"{provider.name} does not have a saved API key.",
+            )
+            return
+
+        active = self.active_window or get_active_window()
+        active_application = active.executable_name if active else "Unknown"
+        active_title = active.title if active else ""
+        active_bounds = (
+            (active.left, active.top, active.right, active.bottom) if active else None
         )
-        if mode is InteractionMode.GUIDE:
-            self.overlay.point_to(QPoint(self.x(), self.y()), "CHERRY is ready to guide")
+        screen_image = (
+            self._capture_window(active)
+            if active and self.screenshot_input.isChecked()
+            else None
+        )
+        servers = self.registry.matching_servers(active_application)
+        mode = self.mode_input.currentData()
+        api_key = self.provider_registry.get_api_key(provider.id)
+
+        self.agent_running = True
+        self.run_button.setEnabled(False)
+        self.response_view.clear()
+        self.status_label.setText("Building the tool catalog...")
+        thread = threading.Thread(
+            target=self._agent_worker,
+            args=(
+                provider,
+                api_key,
+                prompt,
+                mode,
+                active_application,
+                active_title,
+                active_bounds,
+                screen_image,
+                active.handle if active else None,
+                servers,
+            ),
+            daemon=True,
+            name="cherry-agent-run",
+        )
+        thread.start()
+        if mode is not InteractionMode.EXPLAIN and active:
+            self.hide()
+
+    def _toggle_voice_recording(self) -> None:
+        if self.agent_running:
+            return
+        if self.voice_recorder.is_recording:
+            self.voice_recorder.stop()
+        else:
+            self.voice_recorder.start()
+
+    def _voice_recording_started(self) -> None:
+        self.voice_button.setText("Stop & transcribe")
+        self.status_label.setText("Listening... click again when you are done.")
+
+    def _voice_recording_finished(self, audio_path: str) -> None:
+        provider_id = self.provider_input.currentData()
+        provider = self.provider_registry.get(provider_id) if provider_id else None
+        if not provider:
+            Path(audio_path).unlink(missing_ok=True)
+            self._transcription_failed("Connect and select an OpenAI model first.")
+            return
+        self.voice_button.setEnabled(False)
+        self.status_label.setText("Transcribing your request...")
+        api_key = self.provider_registry.get_api_key(provider.id)
+        thread = threading.Thread(
+            target=self._transcription_worker,
+            args=(provider, api_key, Path(audio_path)),
+            daemon=True,
+            name="cherry-transcription",
+        )
+        thread.start()
+
+    def _transcription_worker(self, provider, api_key, audio_path: Path) -> None:
+        try:
+            text = asyncio.run(transcribe_audio(provider, api_key, audio_path))
+        except Exception as error:
+            self.agent_signals.transcription_failed.emit(
+                str(error) or type(error).__name__
+            )
+        else:
+            self.agent_signals.transcription_finished.emit(text)
+        finally:
+            audio_path.unlink(missing_ok=True)
+
+    def _transcription_finished(self, text: str) -> None:
+        self.voice_button.setEnabled(True)
+        self.voice_button.setText("Start voice")
+        self.prompt_input.setPlainText(text)
+        self.status_label.setText("Voice request transcribed. Starting CHERRY...")
+        self._run_prompt()
+
+    def _transcription_failed(self, error: str) -> None:
+        self.voice_button.setEnabled(True)
+        self.voice_button.setText("Start voice")
+        self.status_label.setText(f"Voice input failed: {error}")
+
+    def _agent_worker(
+        self,
+        provider,
+        api_key,
+        prompt,
+        mode,
+        active_application,
+        active_title,
+        active_bounds,
+        screen_image,
+        target_window_handle,
+        servers,
+    ) -> None:
+        async def run_agent() -> AgentRunOutcome:
+            catalog = await build_tool_catalog(servers)
+            automation = WindowsAutomation(
+                lambda x, y, label: self.agent_signals.guide_requested.emit(
+                    x, y, label
+                ),
+                target_window_handle=target_window_handle,
+            )
+            executor = CompositeToolExecutor(
+                DesktopToolExecutor(automation),
+                servers,
+            )
+            runner = AgentRunner(
+                create_model_session(provider, api_key),
+                executor,
+                mode,
+                approval_callback=self._request_approval,
+                progress_callback=self.agent_signals.progress.emit,
+            )
+            result = await runner.run(
+                prompt,
+                catalog.tools,
+                active_application,
+                active_title,
+                active_bounds,
+                screen_image,
+            )
+            return AgentRunOutcome(result, catalog.warnings)
+
+        try:
+            outcome = asyncio.run(run_agent())
+        except Exception as error:
+            self.agent_signals.failed.emit(str(error) or type(error).__name__)
+            return
+        self.agent_signals.finished.emit(outcome)
+
+    def _capture_window(self, active: ActiveWindow) -> str | None:
+        center = QPoint(
+            (active.left + active.right) // 2,
+            (active.top + active.bottom) // 2,
+        )
+        screen = QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()
+        if not screen:
+            return None
+        pixmap = screen.grabWindow(active.handle)
+        if pixmap.isNull():
+            return None
+        encoded = QByteArray()
+        buffer = QBuffer(encoded)
+        if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
+            return None
+        if not pixmap.save(buffer, "PNG"):
+            return None
+        return "data:image/png;base64," + bytes(encoded.toBase64()).decode("ascii")
+
+    def _request_approval(self, tool: ToolDefinition, arguments: dict) -> bool:
+        request = ApprovalRequest(tool, arguments, threading.Event())
+        self.agent_signals.approval_requested.emit(request)
+        if not request.completed.wait(timeout=120):
+            return False
+        return request.approved
+
+    def _handle_approval_request(self, request: ApprovalRequest) -> None:
+        arguments = json.dumps(request.arguments, indent=2, ensure_ascii=False)
+        answer = QMessageBox.question(
+            self,
+            "Approve CHERRY action",
+            f"Tool: {request.tool.name}\nRisk: {request.tool.risk.value}\n\n{arguments}",
+        )
+        request.approved = answer == QMessageBox.StandardButton.Yes
+        request.completed.set()
+
+    def _show_agent_guidance(self, x: int, y: int, label: str) -> None:
+        self.overlay.point_to(QPoint(x, y), label)
+
+    def _agent_progress(self, message: str) -> None:
+        self.status_label.setText(message)
+
+    def _agent_finished(self, outcome: AgentRunOutcome) -> None:
+        self.agent_running = False
+        self.run_button.setEnabled(True)
+        result = outcome.result
+        lines = [result.text]
+        if result.executions:
+            lines.extend(["", "Executed steps:"])
+            for record in result.executions:
+                marker = "blocked" if record.blocked else "done"
+                lines.append(f"• [{marker}] {record.name}: {record.output}")
+        if outcome.warnings:
+            lines.extend(["", "Connector warnings:"])
+            lines.extend(f"• {warning}" for warning in outcome.warnings)
+        self.response_view.setPlainText("\n".join(lines))
+        self.status_label.setText(
+            f"Completed in {result.turns} model turn(s) with "
+            f"{len(result.executions)} tool request(s)."
+        )
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def _agent_failed(self, error: str) -> None:
+        self.agent_running = False
+        self.run_button.setEnabled(True)
+        self.status_label.setText(f"CHERRY stopped: {error}")
+        self.response_view.setPlainText(
+            "The request could not be completed.\n\n"
+            f"{error}\n\nCheck the model endpoint, API key, and MCP connection."
+        )
         self.show()
         self.raise_()
         self.activateWindow()
@@ -277,7 +595,7 @@ class CherryMainWindow(QMainWindow):
     def _add_server(self) -> None:
         dialog = AddServerDialog(self)
         if dialog.exec():
-            self.registry.upsert(dialog.server_config())
+            self.registry.upsert(dialog.server_config(), dialog.bearer_token())
             self._refresh_server_table()
 
     def _add_provider(self) -> None:
@@ -305,10 +623,50 @@ class CherryMainWindow(QMainWindow):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.provider_registry.remove(provider.id)
+            self.provider_probe_results.pop(provider.id, None)
             self._refresh_provider_table()
+
+    def _test_selected_provider(self) -> None:
+        provider_id = self._selected_provider_id()
+        provider = self.provider_registry.get(provider_id) if provider_id else None
+        if not provider:
+            QMessageBox.information(self, "Test model", "Select a model provider first.")
+            return
+        self.test_provider_button.setEnabled(False)
+        api_key = self.provider_registry.get_api_key(provider.id)
+        thread = threading.Thread(
+            target=self._provider_probe_worker,
+            args=(provider, api_key),
+            daemon=True,
+            name=f"provider-probe-{provider.id}",
+        )
+        thread.start()
+
+    def _provider_probe_worker(self, provider, api_key) -> None:
+        result = asyncio.run(probe_provider(provider, api_key))
+        self.provider_probe_signals.finished.emit(result)
+
+    def _provider_probe_finished(self, result: ProviderProbeResult) -> None:
+        self.test_provider_button.setEnabled(True)
+        self.provider_probe_results[result.provider_id] = result
+        self._refresh_provider_table()
+        if result.connected:
+            QMessageBox.information(self, "Model connection", result.detail)
+        else:
+            QMessageBox.warning(self, "Model connection failed", result.detail)
 
     def _refresh_provider_table(self) -> None:
         providers = self.provider_registry.list_providers()
+        selected_id = self.provider_input.currentData()
+        self.provider_input.clear()
+        for provider in providers:
+            self.provider_input.addItem(
+                f"{provider.name} · {provider.model}", provider.id
+            )
+        if selected_id:
+            selected_index = self.provider_input.findData(selected_id)
+            if selected_index >= 0:
+                self.provider_input.setCurrentIndex(selected_index)
         self.provider_table.setRowCount(len(providers))
         for row, provider in enumerate(providers):
             name_item = QTableWidgetItem(provider.name)
@@ -324,8 +682,18 @@ class CherryMainWindow(QMainWindow):
                     else "Missing"
                 )
             credentials_item = QTableWidgetItem(credential_status)
+            probe = self.provider_probe_results.get(provider.id)
+            status_item = QTableWidgetItem(
+                "Ready" if probe and probe.connected else "Failed" if probe else "Not tested"
+            )
             for column, item in enumerate(
-                [name_item, model_item, endpoint_item, credentials_item]
+                [
+                    name_item,
+                    model_item,
+                    endpoint_item,
+                    credentials_item,
+                    status_item,
+                ]
             ):
                 self.provider_table.setItem(row, column, item)
 
@@ -364,7 +732,7 @@ class CherryMainWindow(QMainWindow):
 
     def _test_selected_server(self) -> None:
         server_id = self._selected_server_id()
-        server = self.registry.get(server_id) if server_id else None
+        server = self.registry.get_resolved(server_id) if server_id else None
         if not server:
             QMessageBox.information(self, "Test MCP", "Select an MCP server first.")
             return

@@ -9,6 +9,7 @@ class InteractionMode(StrEnum):
 
 class ToolRisk(StrEnum):
     READ = "read"
+    GUIDE = "guide"
     WRITE = "write"
     EXTERNAL = "external"
     DESTRUCTIVE = "destructive"
@@ -17,6 +18,7 @@ class ToolRisk(StrEnum):
 
 class PolicyDecision(StrEnum):
     ALLOW = "allow"
+    REQUIRE_GUIDE_MODE = "require_guide_mode"
     REQUIRE_ACT_MODE = "require_act_mode"
     REQUIRE_APPROVAL = "require_approval"
     DENY = "deny"

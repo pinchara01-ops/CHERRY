@@ -7,6 +7,20 @@ from cherry.integrations.models import McpServerConfig, McpTransport
 from cherry.integrations.registry import McpRegistry
 
 
+class MemoryMcpSecrets:
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+
+    def set(self, server_id: str, secret: str) -> None:
+        self.values[server_id] = secret
+
+    def get(self, server_id: str) -> str | None:
+        return self.values.get(server_id)
+
+    def delete(self, server_id: str) -> None:
+        self.values.pop(server_id, None)
+
+
 def test_registry_round_trip(tmp_path: Path) -> None:
     registry_path = tmp_path / "mcp_servers.json"
     registry = McpRegistry(registry_path)
@@ -68,4 +82,25 @@ def test_remote_server_rejects_non_http_url() -> None:
             transport=McpTransport.STREAMABLE_HTTP,
             url="file:///tmp/server",
         )
+
+
+def test_remote_bearer_token_is_resolved_without_entering_json(tmp_path: Path) -> None:
+    secrets = MemoryMcpSecrets()
+    path = tmp_path / "servers.json"
+    registry = McpRegistry(path, secrets)
+    registry.upsert(
+        McpServerConfig(
+            id="remote",
+            name="Remote",
+            transport=McpTransport.STREAMABLE_HTTP,
+            url="https://example.test/mcp",
+        ),
+        bearer_token="secret-token",
+    )
+
+    resolved = registry.get_resolved("remote")
+
+    assert resolved is not None
+    assert resolved.headers["Authorization"] == "Bearer secret-token"
+    assert "secret-token" not in path.read_text(encoding="utf-8")
 

@@ -29,12 +29,18 @@ class AddServerDialog(QDialog):
         self.arguments_input.setPlaceholderText("Optional space-separated arguments")
         self.apps_input = QLineEdit()
         self.apps_input.setPlaceholderText("Optional: Resolve.exe, chrome.exe")
+        self.token_input = QLineEdit()
+        self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token_input.setPlaceholderText(
+            "Optional bearer token; stored in Windows Credential Manager"
+        )
 
         form = QFormLayout()
         form.addRow("Name", self.name_input)
         form.addRow("Connection", self.transport_input)
         form.addRow("Command or URL", self.endpoint_input)
         form.addRow("Arguments", self.arguments_input)
+        form.addRow("Remote bearer token", self.token_input)
         form.addRow("Use when app is active", self.apps_input)
 
         buttons = QDialogButtonBox(
@@ -53,6 +59,7 @@ class AddServerDialog(QDialog):
     def _update_transport_fields(self) -> None:
         is_local = self.transport_input.currentData() is McpTransport.STDIO
         self.arguments_input.setEnabled(is_local)
+        self.token_input.setEnabled(not is_local)
 
     def _validate_and_accept(self) -> None:
         if not self.name_input.text().strip() or not self.endpoint_input.text().strip():
@@ -91,4 +98,8 @@ class AddServerDialog(QDialog):
             url=endpoint,
             app_matchers=app_matchers,
         )
+
+    def bearer_token(self) -> str | None:
+        value = self.token_input.text().strip()
+        return value or None
 

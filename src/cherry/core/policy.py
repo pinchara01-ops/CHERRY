@@ -24,6 +24,11 @@ def evaluate_tool_policy(context: ToolPolicyContext) -> PolicyDecision:
     if context.risk is ToolRisk.READ:
         return PolicyDecision.ALLOW
 
+    if context.risk is ToolRisk.GUIDE:
+        if context.mode in {InteractionMode.GUIDE, InteractionMode.ACT}:
+            return PolicyDecision.ALLOW
+        return PolicyDecision.REQUIRE_GUIDE_MODE
+
     if context.mode is not InteractionMode.ACT:
         return PolicyDecision.REQUIRE_ACT_MODE
 

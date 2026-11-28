@@ -1,8 +1,36 @@
 import json
 import os
 from pathlib import Path
+from typing import Protocol
+
+import keyring
+from keyring.errors import PasswordDeleteError
 
 from cherry.integrations.models import McpServerConfig
+
+MCP_KEYRING_SERVICE = "CHERRY MCP Servers"
+
+
+class McpSecretStore(Protocol):
+    def set(self, server_id: str, secret: str) -> None: ...
+
+    def get(self, server_id: str) -> str | None: ...
+
+    def delete(self, server_id: str) -> None: ...
+
+
+class McpCredentialStore:
+    def set(self, server_id: str, secret: str) -> None:
+        keyring.set_password(MCP_KEYRING_SERVICE, server_id, secret)
+
+    def get(self, server_id: str) -> str | None:
+        return keyring.get_password(MCP_KEYRING_SERVICE, server_id)
+
+    def delete(self, server_id: str) -> None:
+        try:
+            keyring.delete_password(MCP_KEYRING_SERVICE, server_id)
+        except PasswordDeleteError:
+            pass
 
 
 def default_registry_path() -> Path:
@@ -12,8 +40,13 @@ def default_registry_path() -> Path:
 
 
 class McpRegistry:
-    def __init__(self, path: Path | None = None) -> None:
+    def __init__(
+        self,
+        path: Path | None = None,
+        secret_store: McpSecretStore | None = None,
+    ) -> None:
         self.path = path or default_registry_path()
+        self.secret_store = secret_store or McpCredentialStore()
         self._servers: dict[str, McpServerConfig] = {}
         self.load()
 
@@ -45,13 +78,20 @@ class McpRegistry:
     def get(self, server_id: str) -> McpServerConfig | None:
         return self._servers.get(server_id)
 
-    def upsert(self, server: McpServerConfig) -> None:
+    def get_resolved(self, server_id: str) -> McpServerConfig | None:
+        server = self.get(server_id)
+        return self._with_credentials(server) if server else None
+
+    def upsert(self, server: McpServerConfig, bearer_token: str | None = None) -> None:
         self._servers[server.id] = server
+        if bearer_token:
+            self.secret_store.set(server.id, bearer_token)
         self.save()
 
     def remove(self, server_id: str) -> None:
         if server_id in self._servers:
             del self._servers[server_id]
+            self.secret_store.delete(server_id)
             self.save()
 
     def set_enabled(self, server_id: str, enabled: bool) -> None:
@@ -62,7 +102,7 @@ class McpRegistry:
     def matching_servers(self, executable_name: str) -> list[McpServerConfig]:
         normalized_name = executable_name.casefold()
         return [
-            server
+            self._with_credentials(server)
             for server in self.list_servers()
             if server.enabled
             and (
@@ -70,4 +110,12 @@ class McpRegistry:
                 or any(matcher.casefold() == normalized_name for matcher in server.app_matchers)
             )
         ]
+
+    def _with_credentials(self, server: McpServerConfig) -> McpServerConfig:
+        token = self.secret_store.get(server.id)
+        if not token or "Authorization" in server.headers:
+            return server
+        return server.model_copy(
+            update={"headers": {**server.headers, "Authorization": f"Bearer {token}"}}
+        )
 

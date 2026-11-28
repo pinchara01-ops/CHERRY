@@ -12,6 +12,10 @@ class ActiveWindow:
     title: str
     process_id: int
     executable_path: str | None
+    left: int = 0
+    top: int = 0
+    right: int = 0
+    bottom: int = 0
 
     @property
     def executable_name(self) -> str:
@@ -55,10 +59,16 @@ def get_active_window() -> ActiveWindow | None:
 
     process_id = wintypes.DWORD()
     user32.GetWindowThreadProcessId(handle, ctypes.byref(process_id))
+    rectangle = wintypes.RECT()
+    user32.GetWindowRect(handle, ctypes.byref(rectangle))
     return ActiveWindow(
         handle=int(handle),
         title=_window_title(user32, handle),
         process_id=int(process_id.value),
         executable_path=_process_path(kernel32, process_id.value),
+        left=rectangle.left,
+        top=rectangle.top,
+        right=rectangle.right,
+        bottom=rectangle.bottom,
     )
 

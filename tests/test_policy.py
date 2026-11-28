@@ -17,6 +17,20 @@ def test_write_tool_requires_act_mode() -> None:
     assert decision is PolicyDecision.REQUIRE_ACT_MODE
 
 
+def test_guide_tool_is_allowed_in_guide_mode() -> None:
+    decision = evaluate_tool_policy(
+        ToolPolicyContext(mode=InteractionMode.GUIDE, risk=ToolRisk.GUIDE)
+    )
+    assert decision is PolicyDecision.ALLOW
+
+
+def test_guide_tool_is_blocked_in_explain_mode() -> None:
+    decision = evaluate_tool_policy(
+        ToolPolicyContext(mode=InteractionMode.EXPLAIN, risk=ToolRisk.GUIDE)
+    )
+    assert decision is PolicyDecision.REQUIRE_GUIDE_MODE
+
+
 def test_untrusted_write_requires_approval() -> None:
     decision = evaluate_tool_policy(
         ToolPolicyContext(mode=InteractionMode.ACT, risk=ToolRisk.WRITE, server_trusted=False)
