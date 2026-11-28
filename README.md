@@ -14,6 +14,7 @@ This repository currently contains the desktop foundation:
 
 - Windows active-application detection
 - Clicky-inspired transparent cursor companion overlay
+- Cursor-side prompt palette summoned with `Ctrl+Alt+Space`
 - Explain, Guide, and Act mode state
 - Persistent MCP server registry
 - Add-local-server and add-remote-server flows

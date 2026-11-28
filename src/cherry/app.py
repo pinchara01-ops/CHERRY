@@ -4,6 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from cherry.desktop.hotkeys import WindowsGlobalHotkey
 from cherry.integrations.registry import McpRegistry
 from cherry.ui.main_window import CherryMainWindow
 
@@ -34,15 +35,25 @@ def run() -> int:
 
     registry = McpRegistry()
     window = CherryMainWindow(registry)
+    hotkey = WindowsGlobalHotkey(application, window.summon_cursor_palette)
+    hotkey_registered = hotkey.register()
+    application.aboutToQuit.connect(hotkey.unregister)
+    if not hotkey_registered:
+        window.status_label.setText(
+            "Ctrl+Alt+Space is already in use. Open CHERRY from the tray instead."
+        )
 
     tray = QSystemTrayIcon(_cherry_icon(), application)
     tray.setToolTip("CHERRY")
     tray_menu = QMenu()
     show_action = QAction("Open CHERRY", tray_menu)
     show_action.triggered.connect(window.show)
+    summon_action = QAction("Summon beside cursor   Ctrl+Alt+Space", tray_menu)
+    summon_action.triggered.connect(window.summon_cursor_palette)
     quit_action = QAction("Quit", tray_menu)
     quit_action.triggered.connect(application.quit)
     tray_menu.addAction(show_action)
+    tray_menu.addAction(summon_action)
     tray_menu.addSeparator()
     tray_menu.addAction(quit_action)
     tray.setContextMenu(tray_menu)

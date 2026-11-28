@@ -26,6 +26,7 @@ from cherry.desktop.windows import ActiveWindow, get_active_window
 from cherry.integrations.client import McpProbeResult, probe_server_safely
 from cherry.integrations.registry import McpRegistry
 from cherry.ui.add_server_dialog import AddServerDialog
+from cherry.ui.cursor_palette import CursorPalette
 
 
 class ProbeSignals(QObject):
@@ -37,6 +38,8 @@ class CherryMainWindow(QMainWindow):
         super().__init__()
         self.registry = registry
         self.overlay = CursorCompanionOverlay()
+        self.cursor_palette = CursorPalette()
+        self.cursor_palette.submitted.connect(self._receive_cursor_prompt)
         self.active_window: ActiveWindow | None = None
         self.probe_results: dict[str, McpProbeResult] = {}
         self.probe_signals = ProbeSignals(self)
@@ -188,6 +191,24 @@ class CherryMainWindow(QMainWindow):
             return
         center = screen.availableGeometry().center()
         self.overlay.point_to(QPoint(center.x(), center.y()), "CHERRY can point here")
+
+    def summon_cursor_palette(self) -> None:
+        self._refresh_active_window()
+        self.cursor_palette.summon()
+
+    def _receive_cursor_prompt(self, prompt: str, mode: InteractionMode) -> None:
+        self.prompt_input.setPlainText(prompt)
+        self.mode_input.setCurrentIndex(self.mode_input.findData(mode))
+        active_app = self.active_window.executable_name if self.active_window else "current app"
+        self.status_label.setText(
+            f"Captured a {mode.value.title()} request for {active_app}. "
+            "Model execution will be connected in the next milestone."
+        )
+        if mode is InteractionMode.GUIDE:
+            self.overlay.point_to(QPoint(self.x(), self.y()), "CHERRY is ready to guide")
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     def _show_matching_servers(self) -> None:
         if not self.active_window:
