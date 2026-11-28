@@ -1,0 +1,246 @@
+from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
+
+from cherry.core.models import InteractionMode
+from cherry.desktop.overlay import CursorCompanionOverlay
+from cherry.desktop.windows import ActiveWindow, get_active_window
+from cherry.integrations.registry import McpRegistry
+from cherry.ui.add_server_dialog import AddServerDialog
+
+
+class CherryMainWindow(QMainWindow):
+    def __init__(self, registry: McpRegistry) -> None:
+        super().__init__()
+        self.registry = registry
+        self.overlay = CursorCompanionOverlay()
+        self.active_window: ActiveWindow | None = None
+
+        self.setWindowTitle("CHERRY")
+        self.resize(920, 620)
+        self._apply_palette()
+
+        tabs = QTabWidget()
+        tabs.addTab(self._build_companion_tab(), "Companion")
+        tabs.addTab(self._build_mcp_tab(), "MCP Hub")
+        self.setCentralWidget(tabs)
+
+        self.active_window_timer = QTimer(self)
+        self.active_window_timer.timeout.connect(self._refresh_active_window)
+        self.active_window_timer.start(750)
+        self._refresh_active_window()
+        self._refresh_server_table()
+
+    def _apply_palette(self) -> None:
+        palette = QPalette()
+        palette.setColor(QPalette.ColorRole.Window, QColor("#230d18"))
+        palette.setColor(QPalette.ColorRole.Base, QColor("#351221"))
+        palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#421829"))
+        palette.setColor(QPalette.ColorRole.Text, QColor("#fff4ec"))
+        palette.setColor(QPalette.ColorRole.WindowText, QColor("#fff4ec"))
+        palette.setColor(QPalette.ColorRole.Button, QColor("#7c1f3c"))
+        palette.setColor(QPalette.ColorRole.ButtonText, QColor("#fff4ec"))
+        palette.setColor(QPalette.ColorRole.Highlight, QColor("#dc3f68"))
+        self.setPalette(palette)
+
+    def _build_companion_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        title = QLabel("CHERRY")
+        title.setStyleSheet("font-size: 30px; font-weight: 700; color: #fff4ec;")
+        subtitle = QLabel("A cursor-side agent for everyday work")
+        subtitle.setStyleSheet("font-size: 15px; color: #ff9db2;")
+
+        self.active_app_label = QLabel("Active application: detecting...")
+        self.active_app_label.setStyleSheet(
+            "padding: 12px; background: #421829; border-radius: 8px;"
+        )
+
+        mode_row = QHBoxLayout()
+        mode_label = QLabel("Mode")
+        self.mode_input = QComboBox()
+        for mode in InteractionMode:
+            self.mode_input.addItem(mode.value.title(), mode)
+        mode_row.addWidget(mode_label)
+        mode_row.addWidget(self.mode_input)
+        mode_row.addStretch()
+
+        self.prompt_input = QTextEdit()
+        self.prompt_input.setPlaceholderText(
+            "Ask about the active application, request visual guidance, or propose an action..."
+        )
+        self.prompt_input.setMaximumHeight(150)
+
+        action_row = QHBoxLayout()
+        test_cursor_button = QPushButton("Test cursor companion")
+        test_cursor_button.clicked.connect(self._show_cursor_demo)
+        inspect_button = QPushButton("Inspect available MCPs")
+        inspect_button.clicked.connect(self._show_matching_servers)
+        action_row.addWidget(test_cursor_button)
+        action_row.addWidget(inspect_button)
+        action_row.addStretch()
+
+        self.status_label = QLabel(
+            "Desktop shell ready. Live model and MCP sessions are the next milestone."
+        )
+        self.status_label.setWordWrap(True)
+        self.status_label.setStyleSheet("padding: 12px; color: #ffd0da;")
+
+        layout.addWidget(title)
+        layout.addWidget(subtitle)
+        layout.addSpacing(14)
+        layout.addWidget(self.active_app_label)
+        layout.addLayout(mode_row)
+        layout.addWidget(self.prompt_input)
+        layout.addLayout(action_row)
+        layout.addWidget(self.status_label)
+        layout.addStretch()
+        return page
+
+    def _build_mcp_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+
+        heading = QLabel("MCP Hub")
+        heading.setStyleSheet("font-size: 24px; font-weight: 650;")
+        description = QLabel(
+            "Connect local stdio servers or remote Streamable HTTP servers. "
+            "Custom local servers run with your Windows account permissions."
+        )
+        description.setWordWrap(True)
+
+        self.server_table = QTableWidget(0, 5)
+        self.server_table.setHorizontalHeaderLabels(
+            ["Enabled", "Name", "Transport", "Applications", "Trust"]
+        )
+        self.server_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
+        self.server_table.horizontalHeader().setSectionResizeMode(
+            3, QHeaderView.ResizeMode.Stretch
+        )
+        self.server_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.server_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+
+        buttons = QHBoxLayout()
+        add_button = QPushButton("Add MCP server")
+        add_button.clicked.connect(self._add_server)
+        toggle_button = QPushButton("Enable / disable")
+        toggle_button.clicked.connect(self._toggle_selected_server)
+        remove_button = QPushButton("Remove")
+        remove_button.clicked.connect(self._remove_selected_server)
+        buttons.addWidget(add_button)
+        buttons.addWidget(toggle_button)
+        buttons.addWidget(remove_button)
+        buttons.addStretch()
+
+        layout.addWidget(heading)
+        layout.addWidget(description)
+        layout.addWidget(self.server_table)
+        layout.addLayout(buttons)
+        return page
+
+    def _refresh_active_window(self) -> None:
+        active_window = get_active_window()
+        if active_window and active_window.handle != int(self.winId()):
+            self.active_window = active_window
+        if not self.active_window:
+            self.active_app_label.setText("Active application: unavailable")
+            return
+        title = self.active_window.title or "Untitled window"
+        self.active_app_label.setText(
+            f"Active application: {self.active_window.executable_name}\n{title}"
+        )
+
+    def _show_cursor_demo(self) -> None:
+        screen = self.screen() or self.windowHandle().screen()
+        if not screen:
+            return
+        center = screen.availableGeometry().center()
+        self.overlay.point_to(QPoint(center.x(), center.y()), "CHERRY can point here")
+
+    def _show_matching_servers(self) -> None:
+        if not self.active_window:
+            QMessageBox.information(self, "MCP routing", "No active application was detected.")
+            return
+        servers = self.registry.matching_servers(self.active_window.executable_name)
+        if not servers:
+            message = "No app-specific MCP is configured. CHERRY would use Desktop MCP fallback."
+        else:
+            names = ", ".join(server.name for server in servers)
+            message = f"CHERRY would activate: {names}"
+        QMessageBox.information(self, "MCP routing", message)
+
+    def _add_server(self) -> None:
+        dialog = AddServerDialog(self)
+        if dialog.exec():
+            self.registry.upsert(dialog.server_config())
+            self._refresh_server_table()
+
+    def _selected_server_id(self) -> str | None:
+        row = self.server_table.currentRow()
+        if row < 0:
+            return None
+        item = self.server_table.item(row, 1)
+        return item.data(Qt.ItemDataRole.UserRole) if item else None
+
+    def _toggle_selected_server(self) -> None:
+        server_id = self._selected_server_id()
+        if not server_id:
+            return
+        server = self.registry.get(server_id)
+        if server:
+            self.registry.set_enabled(server_id, not server.enabled)
+            self._refresh_server_table()
+
+    def _remove_selected_server(self) -> None:
+        server_id = self._selected_server_id()
+        if not server_id:
+            return
+        server = self.registry.get(server_id)
+        if not server:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Remove MCP server",
+            f"Remove {server.name} from CHERRY? Stored credentials are not deleted automatically.",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.registry.remove(server_id)
+            self._refresh_server_table()
+
+    def _refresh_server_table(self) -> None:
+        servers = self.registry.list_servers()
+        self.server_table.setRowCount(len(servers))
+        for row, server in enumerate(servers):
+            enabled_item = QTableWidgetItem("Yes" if server.enabled else "No")
+            name_item = QTableWidgetItem(server.name)
+            name_item.setData(Qt.ItemDataRole.UserRole, server.id)
+            transport_item = QTableWidgetItem(server.transport.value)
+            applications_item = QTableWidgetItem(", ".join(server.app_matchers) or "Any")
+            trust_item = QTableWidgetItem("Trusted" if server.trusted else "Unverified")
+            for column, item in enumerate(
+                [enabled_item, name_item, transport_item, applications_item, trust_item]
+            ):
+                self.server_table.setItem(row, column, item)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self.hide()
+        event.ignore()
+

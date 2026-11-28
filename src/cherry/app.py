@@ -1,0 +1,58 @@
+import sys
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from cherry.integrations.registry import McpRegistry
+from cherry.ui.main_window import CherryMainWindow
+
+
+def _cherry_icon() -> QIcon:
+    pixmap = QPixmap(64, 64)
+    pixmap.fill(QColor(0, 0, 0, 0))
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setBrush(QColor("#dc3f68"))
+    painter.setPen(QColor("#fff4ec"))
+    painter.drawEllipse(5, 5, 54, 54)
+    painter.setPen(QColor("#fff4ec"))
+    font = painter.font()
+    font.setBold(True)
+    font.setPixelSize(34)
+    painter.setFont(font)
+    painter.drawText(pixmap.rect(), Qt.AlignmentFlag.AlignCenter, "C")
+    painter.end()
+    return QIcon(pixmap)
+
+
+def run() -> int:
+    application = QApplication(sys.argv)
+    application.setApplicationName("CHERRY")
+    application.setQuitOnLastWindowClosed(False)
+    application.setWindowIcon(_cherry_icon())
+
+    registry = McpRegistry()
+    window = CherryMainWindow(registry)
+
+    tray = QSystemTrayIcon(_cherry_icon(), application)
+    tray.setToolTip("CHERRY")
+    tray_menu = QMenu()
+    show_action = QAction("Open CHERRY", tray_menu)
+    show_action.triggered.connect(window.show)
+    quit_action = QAction("Quit", tray_menu)
+    quit_action.triggered.connect(application.quit)
+    tray_menu.addAction(show_action)
+    tray_menu.addSeparator()
+    tray_menu.addAction(quit_action)
+    tray.setContextMenu(tray_menu)
+    tray.activated.connect(
+        lambda reason: window.show()
+        if reason == QSystemTrayIcon.ActivationReason.Trigger
+        else None
+    )
+    tray.show()
+
+    window.show()
+    return application.exec()
+

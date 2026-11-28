@@ -1,0 +1,2 @@
+"""CHERRY desktop user interface."""
+
