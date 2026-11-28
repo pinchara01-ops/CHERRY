@@ -18,6 +18,7 @@ CHERRY now runs the full local host loop:
 - Explain, Guide, and policy-gated Act modes
 - Native Windows pointing, clicking, typing, and shortcut tools
 - Cloud-model onboarding with API keys stored in Windows Credential Manager
+- Active model selection synchronized across Companion and Models, and saved between launches
 - Local Ollama onboarding without an API key
 - OpenAI Responses, Anthropic Messages, and Ollama Chat tool-call loops
 - Push-to-talk recording and OpenAI transcription

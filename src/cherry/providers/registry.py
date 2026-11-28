@@ -48,22 +48,31 @@ class ProviderRegistry:
         self.path = path or default_provider_registry_path()
         self.secret_store = secret_store or WindowsCredentialStore()
         self._providers: dict[str, ModelProviderConfig] = {}
+        self._active_provider_id: str | None = None
         self.load()
 
     def load(self) -> None:
         if not self.path.exists():
             self._providers = {}
+            self._active_provider_id = None
             return
         payload = json.loads(self.path.read_text(encoding="utf-8"))
         providers = [
             ModelProviderConfig.model_validate(item) for item in payload.get("providers", [])
         ]
         self._providers = {provider.id: provider for provider in providers}
+        active_provider_id = payload.get("active_provider_id")
+        self._active_provider_id = (
+            active_provider_id if active_provider_id in self._providers else None
+        )
+        if self._active_provider_id is None and providers:
+            self._active_provider_id = self.list_providers()[0].id
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "version": 1,
+            "version": 2,
+            "active_provider_id": self._active_provider_id,
             "providers": [
                 provider.model_dump(mode="json")
                 for provider in sorted(
@@ -81,8 +90,22 @@ class ProviderRegistry:
     def get(self, provider_id: str) -> ModelProviderConfig | None:
         return self._providers.get(provider_id)
 
+    @property
+    def active_provider_id(self) -> str | None:
+        return self._active_provider_id
+
+    def set_active_provider(self, provider_id: str) -> None:
+        if provider_id not in self._providers:
+            raise ValueError(f"Unknown model provider: {provider_id}")
+        if self._active_provider_id == provider_id:
+            return
+        self._active_provider_id = provider_id
+        self.save()
+
     def upsert(self, provider: ModelProviderConfig, api_key: str | None = None) -> None:
         self._providers[provider.id] = provider
+        if self._active_provider_id is None:
+            self._active_provider_id = provider.id
         if api_key:
             self.secret_store.set(provider.id, api_key)
         self.save()
@@ -93,6 +116,9 @@ class ProviderRegistry:
             return
         if provider.kind is not ProviderKind.OLLAMA:
             self.secret_store.delete(provider_id)
+        if self._active_provider_id == provider_id:
+            remaining = self.list_providers()
+            self._active_provider_id = remaining[0].id if remaining else None
         self.save()
 
     def has_credentials(self, provider_id: str) -> bool:

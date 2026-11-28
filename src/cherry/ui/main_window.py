@@ -85,6 +85,7 @@ class CherryMainWindow(QMainWindow):
         super().__init__()
         self.registry = registry
         self.provider_registry = provider_registry or ProviderRegistry()
+        self._updating_provider_selection = False
         self.overlay = CursorCompanionOverlay()
         self.cursor_palette = CursorPalette()
         self.cursor_palette.submitted.connect(self._receive_cursor_prompt)
@@ -162,6 +163,7 @@ class CherryMainWindow(QMainWindow):
         mode_row.addWidget(self.mode_input)
         provider_label = QLabel("Model")
         self.provider_input = QComboBox()
+        self.provider_input.currentIndexChanged.connect(self._provider_combo_changed)
         mode_row.addWidget(provider_label)
         mode_row.addWidget(self.provider_input, 1)
         self.screenshot_input = QCheckBox("Include window screenshot")
@@ -287,6 +289,9 @@ class CherryMainWindow(QMainWindow):
             QAbstractItemView.SelectionBehavior.SelectRows
         )
         self.provider_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.provider_table.itemSelectionChanged.connect(
+            self._provider_table_selection_changed
+        )
 
         buttons = QHBoxLayout()
         add_button = QPushButton("Connect model")
@@ -601,8 +606,46 @@ class CherryMainWindow(QMainWindow):
     def _add_provider(self) -> None:
         dialog = AddProviderDialog(self)
         if dialog.exec():
-            self.provider_registry.upsert(dialog.provider_config(), dialog.api_key())
+            provider = dialog.provider_config()
+            self.provider_registry.upsert(provider, dialog.api_key())
+            self.provider_registry.set_active_provider(provider.id)
             self._refresh_provider_table()
+
+    def _provider_combo_changed(self, _index: int) -> None:
+        if self._updating_provider_selection:
+            return
+        provider_id = self.provider_input.currentData()
+        if provider_id:
+            self._activate_provider(provider_id)
+
+    def _provider_table_selection_changed(self) -> None:
+        if self._updating_provider_selection:
+            return
+        provider_id = self._selected_provider_id()
+        if provider_id:
+            self._activate_provider(provider_id)
+
+    def _activate_provider(self, provider_id: str) -> None:
+        provider = self.provider_registry.get(provider_id)
+        if not provider:
+            return
+        self._updating_provider_selection = True
+        try:
+            combo_index = self.provider_input.findData(provider_id)
+            if combo_index >= 0:
+                self.provider_input.setCurrentIndex(combo_index)
+            for row in range(self.provider_table.rowCount()):
+                item = self.provider_table.item(row, 0)
+                if item and item.data(Qt.ItemDataRole.UserRole) == provider_id:
+                    self.provider_table.selectRow(row)
+                    break
+        finally:
+            self._updating_provider_selection = False
+        self.provider_registry.set_active_provider(provider_id)
+        self.status_label.setText(
+            f"Active model: {provider.name} · {provider.model}"
+        )
+        self._refresh_provider_table()
 
     def _selected_provider_id(self) -> str | None:
         row = self.provider_table.currentRow()
@@ -657,45 +700,59 @@ class CherryMainWindow(QMainWindow):
 
     def _refresh_provider_table(self) -> None:
         providers = self.provider_registry.list_providers()
-        selected_id = self.provider_input.currentData()
-        self.provider_input.clear()
-        for provider in providers:
-            self.provider_input.addItem(
-                f"{provider.name} · {provider.model}", provider.id
-            )
-        if selected_id:
-            selected_index = self.provider_input.findData(selected_id)
-            if selected_index >= 0:
-                self.provider_input.setCurrentIndex(selected_index)
-        self.provider_table.setRowCount(len(providers))
-        for row, provider in enumerate(providers):
-            name_item = QTableWidgetItem(provider.name)
-            name_item.setData(Qt.ItemDataRole.UserRole, provider.id)
-            model_item = QTableWidgetItem(provider.model)
-            endpoint_item = QTableWidgetItem(provider.base_url or "Provider default")
-            if provider.kind is ProviderKind.OLLAMA:
-                credential_status = "Not required"
-            else:
-                credential_status = (
-                    "Stored securely"
-                    if self.provider_registry.has_credentials(provider.id)
-                    else "Missing"
+        selected_id = self.provider_registry.active_provider_id
+        self._updating_provider_selection = True
+        try:
+            self.provider_input.clear()
+            for provider in providers:
+                self.provider_input.addItem(
+                    f"{provider.name} · {provider.model}", provider.id
                 )
-            credentials_item = QTableWidgetItem(credential_status)
-            probe = self.provider_probe_results.get(provider.id)
-            status_item = QTableWidgetItem(
-                "Ready" if probe and probe.connected else "Failed" if probe else "Not tested"
-            )
-            for column, item in enumerate(
-                [
-                    name_item,
-                    model_item,
-                    endpoint_item,
-                    credentials_item,
-                    status_item,
-                ]
-            ):
-                self.provider_table.setItem(row, column, item)
+            if selected_id:
+                selected_index = self.provider_input.findData(selected_id)
+                if selected_index >= 0:
+                    self.provider_input.setCurrentIndex(selected_index)
+            self.provider_table.setRowCount(len(providers))
+            selected_row = -1
+            for row, provider in enumerate(providers):
+                active_prefix = "✓ " if provider.id == selected_id else ""
+                name_item = QTableWidgetItem(f"{active_prefix}{provider.name}")
+                name_item.setData(Qt.ItemDataRole.UserRole, provider.id)
+                model_item = QTableWidgetItem(provider.model)
+                endpoint_item = QTableWidgetItem(provider.base_url or "Provider default")
+                if provider.kind is ProviderKind.OLLAMA:
+                    credential_status = "Not required"
+                else:
+                    credential_status = (
+                        "Stored securely"
+                        if self.provider_registry.has_credentials(provider.id)
+                        else "Missing"
+                    )
+                credentials_item = QTableWidgetItem(credential_status)
+                probe = self.provider_probe_results.get(provider.id)
+                status_item = QTableWidgetItem(
+                    "Ready"
+                    if probe and probe.connected
+                    else "Failed"
+                    if probe
+                    else "Not tested"
+                )
+                for column, item in enumerate(
+                    [
+                        name_item,
+                        model_item,
+                        endpoint_item,
+                        credentials_item,
+                        status_item,
+                    ]
+                ):
+                    self.provider_table.setItem(row, column, item)
+                if provider.id == selected_id:
+                    selected_row = row
+            if selected_row >= 0:
+                self.provider_table.selectRow(selected_row)
+        finally:
+            self._updating_provider_selection = False
 
     def _selected_server_id(self) -> str | None:
         row = self.server_table.currentRow()
