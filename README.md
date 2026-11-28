@@ -17,10 +17,11 @@ This repository currently contains the desktop foundation:
 - Explain, Guide, and Act mode state
 - Persistent MCP server registry
 - Add-local-server and add-remote-server flows
+- Live MCP connection testing and tool discovery
 - Per-server application matching and enable/disable controls
 - Policy primitives for read, write, external, destructive, and arbitrary-code tools
 
-The next milestone connects the registry to live MCP sessions, adds provider onboarding, then adds push-to-talk voice.
+The next milestone keeps MCP sessions alive for tool calls, adds provider onboarding, then adds push-to-talk voice.
 
 ## Development setup
 

@@ -1,0 +1,37 @@
+import asyncio
+import sys
+from pathlib import Path
+
+from cherry.integrations.client import probe_server, probe_server_safely
+from cherry.integrations.models import McpServerConfig, McpTransport
+
+
+def test_probe_local_stdio_server() -> None:
+    fixture = Path(__file__).parent / "fixtures" / "echo_mcp.py"
+    config = McpServerConfig(
+        id="test-echo",
+        name="Test echo",
+        transport=McpTransport.STDIO,
+        command=sys.executable,
+        args=[str(fixture)],
+    )
+
+    result = asyncio.run(probe_server(config))
+
+    assert result.connected
+    assert result.server_name == "CHERRY test server"
+    assert [tool.name for tool in result.tools] == ["echo"]
+
+
+def test_safe_probe_reports_spawn_failure() -> None:
+    config = McpServerConfig(
+        id="missing",
+        name="Missing server",
+        transport=McpTransport.STDIO,
+        command="this-command-does-not-exist-cherry",
+    )
+
+    result = asyncio.run(probe_server_safely(config, timeout_seconds=1))
+
+    assert not result.connected
+    assert result.error

@@ -1,4 +1,7 @@
-from PySide6.QtCore import QPoint, Qt, QTimer
+import asyncio
+import threading
+
+from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -20,8 +23,13 @@ from PySide6.QtWidgets import (
 from cherry.core.models import InteractionMode
 from cherry.desktop.overlay import CursorCompanionOverlay
 from cherry.desktop.windows import ActiveWindow, get_active_window
+from cherry.integrations.client import McpProbeResult, probe_server_safely
 from cherry.integrations.registry import McpRegistry
 from cherry.ui.add_server_dialog import AddServerDialog
+
+
+class ProbeSignals(QObject):
+    finished = Signal(object)
 
 
 class CherryMainWindow(QMainWindow):
@@ -30,6 +38,9 @@ class CherryMainWindow(QMainWindow):
         self.registry = registry
         self.overlay = CursorCompanionOverlay()
         self.active_window: ActiveWindow | None = None
+        self.probe_results: dict[str, McpProbeResult] = {}
+        self.probe_signals = ProbeSignals(self)
+        self.probe_signals.finished.connect(self._probe_finished)
 
         self.setWindowTitle("CHERRY")
         self.resize(920, 620)
@@ -125,9 +136,9 @@ class CherryMainWindow(QMainWindow):
         )
         description.setWordWrap(True)
 
-        self.server_table = QTableWidget(0, 5)
+        self.server_table = QTableWidget(0, 6)
         self.server_table.setHorizontalHeaderLabels(
-            ["Enabled", "Name", "Transport", "Applications", "Trust"]
+            ["Enabled", "Name", "Transport", "Applications", "Trust", "Status"]
         )
         self.server_table.horizontalHeader().setSectionResizeMode(
             1, QHeaderView.ResizeMode.Stretch
@@ -143,10 +154,13 @@ class CherryMainWindow(QMainWindow):
         add_button.clicked.connect(self._add_server)
         toggle_button = QPushButton("Enable / disable")
         toggle_button.clicked.connect(self._toggle_selected_server)
+        self.test_server_button = QPushButton("Test connection")
+        self.test_server_button.clicked.connect(self._test_selected_server)
         remove_button = QPushButton("Remove")
         remove_button.clicked.connect(self._remove_selected_server)
         buttons.addWidget(add_button)
         buttons.addWidget(toggle_button)
+        buttons.addWidget(self.test_server_button)
         buttons.addWidget(remove_button)
         buttons.addStretch()
 
@@ -223,7 +237,56 @@ class CherryMainWindow(QMainWindow):
         )
         if answer == QMessageBox.StandardButton.Yes:
             self.registry.remove(server_id)
+            self.probe_results.pop(server_id, None)
             self._refresh_server_table()
+
+    def _test_selected_server(self) -> None:
+        server_id = self._selected_server_id()
+        server = self.registry.get(server_id) if server_id else None
+        if not server:
+            QMessageBox.information(self, "Test MCP", "Select an MCP server first.")
+            return
+
+        self.test_server_button.setEnabled(False)
+        self.status_label.setText(f"Connecting to {server.name} and discovering tools...")
+        thread = threading.Thread(
+            target=self._probe_server_worker,
+            args=(server,),
+            daemon=True,
+            name=f"mcp-probe-{server.id}",
+        )
+        thread.start()
+
+    def _probe_server_worker(self, server) -> None:
+        result = asyncio.run(probe_server_safely(server))
+        self.probe_signals.finished.emit(result)
+
+    def _probe_finished(self, result: McpProbeResult) -> None:
+        self.test_server_button.setEnabled(True)
+        self.probe_results[result.server_id] = result
+        self._refresh_server_table()
+
+        server = self.registry.get(result.server_id)
+        display_name = server.name if server else result.server_id
+        if result.connected:
+            tool_names = ", ".join(tool.name for tool in result.tools) or "no tools"
+            self.status_label.setText(
+                f"Connected to {display_name} using MCP {result.protocol_version}. "
+                f"Discovered: {tool_names}."
+            )
+            QMessageBox.information(
+                self,
+                "MCP connection successful",
+                f"{display_name} exposed {len(result.tools)} tool(s):\n{tool_names}",
+            )
+            return
+
+        self.status_label.setText(f"Could not connect to {display_name}: {result.error}")
+        QMessageBox.warning(
+            self,
+            "MCP connection failed",
+            result.error or "The server did not provide an error message.",
+        )
 
     def _refresh_server_table(self) -> None:
         servers = self.registry.list_servers()
@@ -235,8 +298,23 @@ class CherryMainWindow(QMainWindow):
             transport_item = QTableWidgetItem(server.transport.value)
             applications_item = QTableWidgetItem(", ".join(server.app_matchers) or "Any")
             trust_item = QTableWidgetItem("Trusted" if server.trusted else "Unverified")
+            probe_result = self.probe_results.get(server.id)
+            if probe_result is None:
+                status = "Not tested"
+            elif probe_result.connected:
+                status = f"Connected ({len(probe_result.tools)} tools)"
+            else:
+                status = "Failed"
+            status_item = QTableWidgetItem(status)
             for column, item in enumerate(
-                [enabled_item, name_item, transport_item, applications_item, trust_item]
+                [
+                    enabled_item,
+                    name_item,
+                    transport_item,
+                    applications_item,
+                    trust_item,
+                    status_item,
+                ]
             ):
                 self.server_table.setItem(row, column, item)
 
