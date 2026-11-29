@@ -101,7 +101,7 @@ class CursorPalette(QWidget):
         prompt = self.prompt_input.text().strip()
         if not prompt:
             return
-        self.submitted.emit(prompt, self.mode_input.currentData())
+        self.submitted.emit(prompt, InteractionMode(self.mode_input.currentData()))
         self.prompt_input.clear()
         self.hide()
 

@@ -1,5 +1,5 @@
 from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter
 from PySide6.QtWidgets import QWidget
 
 
@@ -7,8 +7,7 @@ class CursorCompanionOverlay(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self._label = "CHERRY"
-        self._accent = QColor("#ff6b8a")
-        self.setFixedSize(190, 86)
+        self.setFixedSize(220, 58)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setWindowFlags(
@@ -24,9 +23,17 @@ class CursorCompanionOverlay(QWidget):
 
     def point_to(self, point: QPoint, label: str) -> None:
         self._label = label
+        target = point + QPoint(18, 18)
+        screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
+        if screen:
+            bounds = screen.availableGeometry()
+            if target.x() + self.width() > bounds.right():
+                target.setX(point.x() - self.width() - 18)
+            if target.y() + self.height() > bounds.bottom():
+                target.setY(point.y() - self.height() - 18)
         self._animation.stop()
         self._animation.setStartValue(self.pos())
-        self._animation.setEndValue(point - QPoint(34, 34))
+        self._animation.setEndValue(target)
         self.show()
         self.raise_()
         self._animation.start()
@@ -37,12 +44,7 @@ class CursorCompanionOverlay(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        painter.setPen(QPen(QColor(255, 255, 255, 220), 3))
-        painter.setBrush(self._accent)
-        painter.drawEllipse(12, 12, 38, 38)
-        painter.drawLine(44, 44, 61, 61)
-
-        bubble = self.rect().adjusted(58, 8, -4, -8)
+        bubble = self.rect().adjusted(2, 2, -2, -2)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(42, 17, 29, 235))
         painter.drawRoundedRect(bubble, 14, 14)

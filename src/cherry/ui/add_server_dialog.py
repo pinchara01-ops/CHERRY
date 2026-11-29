@@ -57,7 +57,7 @@ class AddServerDialog(QDialog):
         self._update_transport_fields()
 
     def _update_transport_fields(self) -> None:
-        is_local = self.transport_input.currentData() is McpTransport.STDIO
+        is_local = McpTransport(self.transport_input.currentData()) is McpTransport.STDIO
         self.arguments_input.setEnabled(is_local)
         self.token_input.setEnabled(not is_local)
 
@@ -75,7 +75,7 @@ class AddServerDialog(QDialog):
     def server_config(self) -> McpServerConfig:
         name = self.name_input.text().strip()
         server_id = re.sub(r"[^a-z0-9._-]+", "-", name.casefold()).strip("-")
-        transport = self.transport_input.currentData()
+        transport = McpTransport(self.transport_input.currentData())
         endpoint = self.endpoint_input.text().strip()
         app_matchers = [
             value.strip() for value in self.apps_input.text().split(",") if value.strip()

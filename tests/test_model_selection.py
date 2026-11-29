@@ -4,11 +4,12 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from cherry.integrations.registry import McpRegistry
 from cherry.providers.models import ModelProviderConfig, ProviderKind
 from cherry.providers.registry import ProviderRegistry
+from cherry.ui.add_provider_dialog import AddProviderDialog
 from cherry.ui.main_window import CherryMainWindow
 
 
@@ -34,7 +35,7 @@ def _provider(
 ) -> ModelProviderConfig:
     base_url = (
         "http://127.0.0.1:11434"
-        if kind is ProviderKind.OLLAMA
+        if kind == ProviderKind.OLLAMA
         else "https://api.openai.com/v1"
     )
     return ModelProviderConfig(
@@ -87,3 +88,23 @@ def test_active_model_selection_survives_registry_reload(tmp_path: Path) -> None
     app.processEvents()
 
     assert window.provider_input.currentData() == "openai"
+
+
+def test_ollama_can_be_saved_without_an_api_key(monkeypatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    dialog = AddProviderDialog()
+    dialog.kind_input.setCurrentIndex(2)
+    app.processEvents()
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, _title, message: warnings.append(message),
+    )
+
+    dialog._validate_and_accept()
+
+    assert dialog.api_key_input.isHidden()
+    assert dialog.provider_link.text() == "Download Ollama"
+    assert warnings == []
+    assert dialog.result() == QDialog.DialogCode.Accepted

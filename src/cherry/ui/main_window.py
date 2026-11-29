@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -313,7 +314,7 @@ class CherryMainWindow(QMainWindow):
 
     def _refresh_active_window(self) -> None:
         active_window = get_active_window()
-        if active_window and active_window.handle != int(self.winId()):
+        if active_window and active_window.process_id != os.getpid():
             self.active_window = active_window
         if not self.active_window:
             self.active_app_label.setText("Active application: unavailable")
@@ -328,13 +329,17 @@ class CherryMainWindow(QMainWindow):
         if not screen:
             return
         center = screen.availableGeometry().center()
-        self.overlay.point_to(QPoint(center.x(), center.y()), "CHERRY can point here")
+        WindowsAutomation().move_cursor(center.x(), center.y())
+        self.overlay.point_to(
+            QPoint(center.x(), center.y()), "CHERRY moved your real pointer here"
+        )
 
     def summon_cursor_palette(self) -> None:
         self._refresh_active_window()
         self.cursor_palette.summon()
 
     def _receive_cursor_prompt(self, prompt: str, mode: InteractionMode) -> None:
+        mode = InteractionMode(mode)
         self.prompt_input.setPlainText(prompt)
         self.mode_input.setCurrentIndex(self.mode_input.findData(mode))
         self.show()
@@ -378,7 +383,7 @@ class CherryMainWindow(QMainWindow):
             else None
         )
         servers = self.registry.matching_servers(active_application)
-        mode = self.mode_input.currentData()
+        mode = self._selected_mode()
         api_key = self.provider_registry.get_api_key(provider.id)
 
         self.agent_running = True
@@ -405,6 +410,9 @@ class CherryMainWindow(QMainWindow):
         thread.start()
         if mode is not InteractionMode.EXPLAIN and active:
             self.hide()
+
+    def _selected_mode(self) -> InteractionMode:
+        return InteractionMode(self.mode_input.currentData())
 
     def _toggle_voice_recording(self) -> None:
         if self.agent_running:

@@ -114,8 +114,9 @@ def desktop_tool_definitions() -> list[ToolDefinition]:
         ToolDefinition(
             name="desktop_guide_pointer",
             description=(
-                "Show CHERRY's non-clicking visual pointer at screen coordinates. Use only to "
-                "guide the user to a visible control; this does not interact with the app."
+                "Move the user's real Windows pointer to screen coordinates and show a nearby "
+                "instruction label without clicking. Use only to guide the user to a visible "
+                "control."
             ),
             input_schema={
                 "type": "object",
@@ -323,11 +324,13 @@ class DesktopToolExecutor:
             x, y = self.automation.cursor_position()
             return json.dumps({"x": x, "y": y})
         if tool.name == "desktop_guide_pointer":
-            self.automation.focus_target()
+            self.automation.move_cursor(int(arguments["x"]), int(arguments["y"]))
             self.automation.guide_callback(
                 int(arguments["x"]), int(arguments["y"]), str(arguments["label"])
             )
-            return self._verified_output("Displayed visual guidance without clicking.")
+            return self._verified_output(
+                "Moved the real cursor and displayed guidance without clicking."
+            )
         if tool.name == "desktop_move_cursor":
             self.automation.move_cursor(int(arguments["x"]), int(arguments["y"]))
             return self._verified_output("Moved the cursor.")

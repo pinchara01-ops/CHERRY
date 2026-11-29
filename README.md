@@ -5,7 +5,7 @@ CHERRY is a Windows-first cursor-side AI companion. It understands the active ap
 The product has three interaction modes:
 
 - **Explain** reads context and answers without changing application state.
-- **Guide** adds a visual cursor overlay and instructions without clicking.
+- **Guide** moves your existing Windows pointer and adds a nearby guidance label without clicking.
 - **Act** dispatches allowed MCP or desktop actions through CHERRY's approval policy.
 
 ## MVP flow

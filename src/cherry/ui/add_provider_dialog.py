@@ -91,7 +91,7 @@ class AddProviderDialog(QDialog):
         self.name_input.setText(defaults["name"])
         self.model_input.setText(defaults["model"])
         self.base_url_input.setText(defaults["base_url"])
-        is_local = kind is ProviderKind.OLLAMA
+        is_local = kind == ProviderKind.OLLAMA
         self.api_key_label.setVisible(not is_local)
         self.api_key_input.setVisible(not is_local)
         self.provider_link.setText("Download Ollama" if is_local else "Get API key")
@@ -114,7 +114,7 @@ class AddProviderDialog(QDialog):
                 "Name, model, and endpoint are required.",
             )
             return
-        if kind is not ProviderKind.OLLAMA and not self.api_key_input.text().strip():
+        if kind != ProviderKind.OLLAMA and not self.api_key_input.text().strip():
             QMessageBox.warning(self, "Missing API key", "Enter an API key for this provider.")
             return
         try:
