@@ -684,6 +684,9 @@ class CherryMainWindow(QMainWindow):
         if result.warnings:
             lines.extend(["", "Connector warnings:"])
             lines.extend(f"• {warning}" for warning in result.warnings)
+        save_error = getattr(self.memory, "save_error", None)
+        if save_error:
+            lines.extend(["", f"Memory was not saved to disk: {save_error}"])
         self.response_view.setPlainText("\n".join(lines))
         self.status_label.setText(
             {
