@@ -88,12 +88,20 @@ class WindowsAutomation:
             return
         if self.user32.IsIconic(handle):
             self.user32.ShowWindow(handle, SW_RESTORE)
-        if not self.user32.SetForegroundWindow(handle):
+        if not self.user32.SetForegroundWindow(handle) and not self._focus_after_alt(handle):
             raise RuntimeError(
                 "Windows did not allow CHERRY to focus the target application. "
                 "Bring it to the foreground and retry."
             )
         time.sleep(0.08)
+
+    def _focus_after_alt(self, handle: int) -> bool:
+        """Windows only lets the process that sent the latest input change focus."""
+
+        alt = VIRTUAL_KEYS["alt"]
+        self._send_keyboard(alt, 0, 0)
+        self._send_keyboard(alt, 0, KEYEVENTF_KEYUP)
+        return bool(self.user32.SetForegroundWindow(handle))
 
     def cursor_position(self) -> tuple[int, int]:
         point = wintypes.POINT()

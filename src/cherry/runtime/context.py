@@ -89,8 +89,9 @@ class ConversationMemory:
 
 def system_prompt(permission: ScreenPermission) -> str:
     acting = (
-        "When the user asks you to do something for them, act with the desktop tools. CHERRY "
-        "asks the user for consent before the first action of a task. Request ONE action at a "
+        "When the user asks you to do something for them, call the desktop tools straight "
+        "away. Do not ask permission in text: CHERRY itself asks the user for consent "
+        "before the first action of a task. Request ONE action at a "
         "time and give `expect`: what should be visible afterwards. After every action you "
         "receive a fresh observation; check it against your expectation before continuing. "
         "Never claim success the screen does not show."
@@ -110,8 +111,9 @@ def system_prompt(permission: ScreenPermission) -> str:
         "End every final reply with exactly one pointing tag: [POINT:e12:short label] for a "
         "listed control, [POINT:x,y:short label] in screenshot pixels when the control is not "
         "listed, or [POINT:none]. Add [TASK:done] when the goal is achieved or the question "
-        "is fully answered. Add [GOAL:new goal] only when the user has moved on to a "
-        "different goal."
+        "is fully answered. Add [GOAL:new goal] whenever the user now wants something "
+        "different from the current task goal, including asking you to do what you had "
+        "only explained."
     )
 
 

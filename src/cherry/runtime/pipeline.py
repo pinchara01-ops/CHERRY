@@ -79,6 +79,7 @@ class ConsentRequest:
     arguments: dict[str, Any]
     description: str
     goal: str
+    request: str
     covers_task: bool
     """True when one yes covers every screen action in this task."""
 
@@ -181,7 +182,9 @@ class TurnPipeline:
                         warnings,
                     )
                 steps += 1
-                results = await self._step(task, turn, catalog, observation, records)
+                results = await self._step(
+                    request, task, turn, catalog, observation, records
+                )
                 await asyncio.to_thread(self.desktop.settle)
                 self._check_stop(include_pointer=False)
                 observation = await asyncio.to_thread(self.desktop.observe)
@@ -217,6 +220,7 @@ class TurnPipeline:
 
     async def _step(
         self,
+        request: str,
         task: TaskState,
         turn: ModelTurn,
         catalog: dict[str, ToolDefinition],
@@ -237,7 +241,7 @@ class TurnPipeline:
             if acted:
                 results.append(self._refuse(records, call, SKIPPED))
                 continue
-            allowed, asked = self._authorize(task, tool, call, observation)
+            allowed, asked = self._authorize(request, task, tool, call, observation)
             if not allowed:
                 results.append(self._refuse(records, call, NOT_ALLOWED))
                 continue
@@ -263,6 +267,7 @@ class TurnPipeline:
 
     def _authorize(
         self,
+        request: str,
         task: TaskState,
         tool: ToolDefinition,
         call: ToolCall,
@@ -294,6 +299,7 @@ class TurnPipeline:
                 call.arguments,
                 desktop_tools.describe_action(tool.name, call.arguments, observation),
                 task.goal,
+                request,
                 covers_task=screen_action,
             )
         )

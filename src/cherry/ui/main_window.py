@@ -475,7 +475,7 @@ class CherryMainWindow(QMainWindow):
         arguments = json.dumps(request.arguments, indent=2, ensure_ascii=False)
         if request.covers_task:
             text = (
-                f"May CHERRY act on screen for this task?\n\n{request.goal}\n\n"
+                f"May CHERRY act on screen for this task?\n\n{request.request}\n\n"
                 f"First action: {request.description}\n\n"
                 "Press Esc or move the mouse at any time to take over."
             )
@@ -565,11 +565,15 @@ class CherryMainWindow(QMainWindow):
         )
         point = result.point
         if point:
-            self.point_watcher = PointWatcher(
-                point, self.desktop.automation.left_button_pressed()
-            )
             self.overlay.point_to(
                 to_logical(point.x, point.y), f"{point.label}\n{result.text}"
+            )
+            if result.task_done:
+                # Nothing is left to do, so a click must not start another turn.
+                QTimer.singleShot(12_000, self._dismiss_message)
+                return
+            self.point_watcher = PointWatcher(
+                point, self.desktop.automation.left_button_pressed()
             )
             return
         if self._requested_from_window:

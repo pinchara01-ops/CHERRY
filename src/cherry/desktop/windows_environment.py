@@ -74,6 +74,8 @@ class WindowsDesktop:
         if not target or not self.ensure_foreground(target.handle):
             return Observation(None, "Unknown", "", Rect(0, 0, 0, 0))
         bounds = window_bounds(target)
+        # Read controls first: the screenshot should be the newest thing the model sees.
+        elements = read_elements(target.handle, bounds)
         image = image_size = None
         if self.include_screenshot():
             encoded = encode_for_model(grab_screen_region(bounds))
@@ -86,7 +88,7 @@ class WindowsDesktop:
             bounds=bounds,
             image=image,
             image_size=image_size,
-            elements=read_elements(target.handle, bounds),
+            elements=elements,
         )
 
     def ensure_foreground(self, window_handle: int | None) -> bool:
