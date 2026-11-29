@@ -109,6 +109,10 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
 - Reading the screen and read-only tools are always allowed.
 - Screen actions need your consent once per task, one action at a time. Consent lasts until
   the task is finished, the goal changes or you take over.
+- Actions that look like deleting, sending or paying are asked about **one at a time**, even
+  after you allowed the task. CHERRY judges this from control names, keys, the kind of app
+  and the model's own warning. It matches English names only and cannot name controls in
+  apps that draw their own interface, so do not rely on it as a guarantee.
 - A **Stop CHERRY** button stays at the bottom of the screen while CHERRY works or waits for
   your click. Pressing it, pressing `Esc`, or moving the mouse while CHERRY is driving pauses
   it; say "continue" to resume.
@@ -126,5 +130,5 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
 - Push-to-talk transcription needs an OpenAI provider; typed requests work with every
   provider.
 - OAuth browser handshakes are not automatic. Remote MCP bearer tokens are supported.
-- Consent covers a whole task, including any destructive click inside it.
+- Detection of risky clicks is best effort; see Safety.
 - Memory is a recent-history list, not a search over everything you have ever asked.

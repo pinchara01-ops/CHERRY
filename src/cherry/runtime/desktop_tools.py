@@ -26,6 +26,13 @@ def _tool(
     if risk is ToolRisk.WRITE:
         expect = {"type": "string", "description": "What should be visible after this action."}
         properties = {**properties, "expect": expect}
+        if name in INPUT_TOOLS:
+            properties["effect"] = {
+                "type": "string",
+                "enum": ["normal", "deletes", "sends_or_spends"],
+                "description": "Say if this action deletes or overwrites, or sends, "
+                "publishes or pays for something.",
+            }
     return ToolDefinition(
         name=name,
         description=description,

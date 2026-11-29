@@ -12,7 +12,8 @@ def system_prompt(permission: ScreenPermission) -> str:
         "before the first action of a task. Request ONE action at a "
         "time and give `expect`: what should be visible afterwards. After every action you "
         "receive a fresh observation; check it against your expectation before continuing. "
-        "Never claim success the screen does not show."
+        "Never claim success the screen does not show. Set `effect` truthfully on actions "
+        "that delete, overwrite, send, publish or pay; CHERRY asks the user about each one."
         if permission is ScreenPermission.ASK
         else "The user does not allow you to act on screen. Explain and point instead."
     )

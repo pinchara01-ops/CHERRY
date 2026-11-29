@@ -22,7 +22,7 @@ from cherry.core.tools import (
     ToolExecutionRecord,
 )
 from cherry.desktop.environment import DesktopEnvironment
-from cherry.runtime import desktop_tools
+from cherry.runtime import desktop_tools, safety
 from cherry.runtime.context import system_prompt, user_message
 from cherry.runtime.drawing import resolve_shapes
 from cherry.runtime.memory import Exchange, Memory, TaskState, TaskStatus
@@ -38,6 +38,15 @@ SKIPPED = (
 NOT_ALLOWED = (
     "Not allowed: the user declined or CHERRY's policy blocks this. Do not retry; guide the "
     "user instead."
+)
+DECLINED_ONE = (
+    "The user refused this action. Do not retry it or reach the same result another way; "
+    "tell them what you did and did not do."
+)
+REOPEN = (
+    "The user approved this one action, but the screen changed while asking, so nothing was "
+    "done. Check the new observation, bring the target back and request exactly the same "
+    "action again."
 )
 
 
@@ -81,6 +90,8 @@ class ConsentRequest:
     request: str
     covers_task: bool
     """True when one yes covers every screen action in this task."""
+    reason: str = ""
+    """Why this action needs its own yes, when it may delete, send or spend."""
 
 
 class TurnStatus(StrEnum):
@@ -165,6 +176,8 @@ class TurnPipeline:
 
     async def _turn(self, request: str) -> TurnResult:
         task = self.memory.begin_turn(request)
+        # Single risky actions the user approved but which could not run yet.
+        self._approved: set[tuple] = set()
         records: list[ToolExecutionRecord] = []
         warnings: tuple[str, ...] = ()
         steps = 0
@@ -278,9 +291,22 @@ class TurnPipeline:
             if acted:
                 results.append(self._refuse(records, call, SKIPPED))
                 continue
-            allowed, asked = self._authorize(request, task, tool, call, observation)
+            risk = (
+                safety.assess(tool.name, call.arguments, observation)
+                if tool.source == desktop_tools.SOURCE
+                else None
+            )
+            if risk and self.screen_permission is ScreenPermission.ASK:
+                allowed, asked, refusal = await self._confirm(
+                    request, task, tool, call, observation, risk
+                )
+            else:
+                allowed, asked = self._authorize(request, task, tool, call, observation)
+                refusal = NOT_ALLOWED
             if not allowed:
-                results.append(self._refuse(records, call, NOT_ALLOWED))
+                results.append(self._refuse(records, call, refusal))
+                # Later calls in this reply assumed this one would happen.
+                acted = acted or refusal == REOPEN
                 continue
             changes_state = tool.risk is not ToolRisk.READ
             if changes_state and tool.source == desktop_tools.SOURCE:
@@ -303,6 +329,53 @@ class TurnPipeline:
                 # CHERRY itself just moved the pointer.
                 self.desktop.arm_takeover()
         return results
+
+    async def _confirm(
+        self,
+        request: str,
+        task: TaskState,
+        tool: ToolDefinition,
+        call: ToolCall,
+        observation: Observation,
+        risk: safety.Sensitivity,
+    ) -> tuple[bool, bool, str]:
+        """One yes for one risky action. Returns (allowed, asked now, refusal)."""
+
+        key = safety.signature(tool.name, call.arguments, observation)
+        if key in self._approved:
+            self._approved.discard(key)
+            return True, False, ""
+        if task.screen_consent is False:
+            return False, False, NOT_ALLOWED
+        approved = self.consent(
+            ConsentRequest(
+                tool,
+                call.arguments,
+                desktop_tools.describe_action(tool.name, call.arguments, observation),
+                task.goal,
+                request,
+                covers_task=False,
+                reason=risk.reason,
+            )
+        )
+        decision = evaluate_tool_policy(
+            ToolPolicyContext(
+                risk=risk.risk,
+                approval_granted=approved,
+                screen_action=True,
+                screen_permission=self.screen_permission,
+            )
+        )
+        if decision is not PolicyDecision.ALLOW:
+            return False, True, DECLINED_ONE
+        # The question took focus, which closes menus: act only on an unchanged target.
+        self.desktop.arm_takeover()
+        await asyncio.to_thread(self.desktop.settle, 0.3)
+        current = await asyncio.to_thread(self.desktop.observe)
+        if not safety.unchanged(tool.name, call.arguments, observation, current):
+            self._approved.add(key)
+            return False, True, REOPEN
+        return True, True, ""
 
     def _authorize(
         self,

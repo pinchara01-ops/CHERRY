@@ -554,6 +554,12 @@ class CherryMainWindow(QMainWindow):
                 f"First action: {request.description}\n\n"
                 "Press Esc or move the mouse at any time to take over."
             )
+        elif request.reason:
+            text = (
+                "This may delete, send or spend something.\n\n"
+                f"{request.reason}\n\nAction: {request.description}\n"
+                f"For: {request.request}\n\nAllow this one action?"
+            )
         else:
             text = f"Tool: {request.tool.name}\nRisk: {request.tool.risk.value}\n\n{arguments}"
         dialog = QMessageBox(
