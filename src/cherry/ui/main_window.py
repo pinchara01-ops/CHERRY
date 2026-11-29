@@ -380,6 +380,7 @@ class CherryMainWindow(QMainWindow):
         self.run_button.setEnabled(False)
         self.response_view.clear()
         self.status_label.setText("Looking at the screen...")
+        self._return_to_target(from_window)
         self.hide()
         thread = threading.Thread(
             target=self._agent_worker,
@@ -388,7 +389,24 @@ class CherryMainWindow(QMainWindow):
             name="cherry-turn",
         )
         # Give Windows a moment to hand focus back before the first observation.
-        QTimer.singleShot(200, thread.start)
+        # The lambda keeps the thread alive; Qt holds bound methods only weakly.
+        QTimer.singleShot(200, lambda: thread.start())
+
+    def _return_to_target(self, from_window: bool) -> None:
+        """Hand focus back to the app being asked about while CHERRY still may.
+
+        Hiding alone lets Windows pick whichever window it likes.
+        """
+
+        target = self.desktop.last_external
+        active = get_active_window()
+        cherry_in_front = from_window or (active and active.process_id == os.getpid())
+        if not target or not cherry_in_front:
+            return
+        try:
+            self.desktop.automation.activate_window(target.handle)
+        except RuntimeError as error:
+            self.status_label.setText(str(error))
 
     def _screenshot_toggled(self, checked: bool) -> None:
         self._include_screenshot = checked

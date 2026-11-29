@@ -110,7 +110,12 @@ class WindowsAutomation:
         return point.x, point.y
 
     def left_button_pressed(self) -> bool:
-        return bool(self.user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000)
+        """True if the button is down now or was clicked since the previous call.
+
+        A quick click can begin and end between two polls, so the held state is not enough.
+        """
+
+        return bool(self.user32.GetAsyncKeyState(VK_LBUTTON) & 0x8001)
 
     def escape_pressed(self) -> bool:
         """True if Esc is down now or was pressed since the previous call."""

@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -10,6 +11,7 @@ from cherry.desktop.windows import ActiveWindow
 from cherry.integrations.models import McpTransport
 from cherry.integrations.registry import McpRegistry
 from cherry.providers.registry import ProviderRegistry
+from cherry.runtime.pipeline import TurnResult
 from cherry.ui import main_window
 from cherry.ui.add_server_dialog import AddServerDialog
 from cherry.ui.cursor_palette import CursorPalette
@@ -90,3 +92,33 @@ def test_active_application_ignores_cherry_owned_dialogs(
 
     assert window.active_window is external
     assert "Target.exe" in window.active_app_label.text()
+
+
+def test_a_submitted_request_reaches_the_runtime(tmp_path: Path, monkeypatch) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = CherryMainWindow(
+        McpRegistry(tmp_path / "mcp.json", MemorySecretStore()),
+        ProviderRegistry(tmp_path / "providers.json", MemorySecretStore()),
+    )
+    received: list[tuple[str, ScreenPermission]] = []
+
+    async def run(request: str, permission: ScreenPermission) -> TurnResult:
+        received.append((request, permission))
+        return TurnResult("Answered.")
+
+    monkeypatch.setattr(window.runtime, "configuration_problem", lambda: None)
+    monkeypatch.setattr(window.runtime, "run", run)
+
+    window.desktop.last_external = None  # never move focus on the real desktop
+    window.active_window_timer.stop()
+
+    window.start_turn("hello", from_window=True)
+    deadline = time.monotonic() + 5
+    while window.agent_running and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
+
+    assert received == [("hello", ScreenPermission.ASK)]
+    assert not window.agent_running
+    assert window.response_view.toPlainText() == "Answered."
+    window.hide()
