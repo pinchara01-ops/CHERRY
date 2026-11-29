@@ -39,6 +39,19 @@ def test_main_window_normalizes_selected_mode(tmp_path: Path) -> None:
     assert window._selected_mode() is InteractionMode.GUIDE
 
 
+def test_auto_mode_is_the_default_in_both_entry_points(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    window = CherryMainWindow(
+        McpRegistry(tmp_path / "mcp.json", MemorySecretStore()),
+        ProviderRegistry(tmp_path / "providers.json", MemorySecretStore()),
+    )
+    palette = CursorPalette()
+    app.processEvents()
+
+    assert window._selected_mode() is InteractionMode.AUTO
+    assert InteractionMode(palette.mode_input.currentData()) is InteractionMode.AUTO
+
+
 def test_cursor_palette_emits_an_interaction_mode() -> None:
     app = QApplication.instance() or QApplication([])
     palette = CursorPalette()

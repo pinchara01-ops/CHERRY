@@ -2,7 +2,7 @@ import json
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
-from cherry.core.models import InteractionMode, PolicyDecision
+from cherry.core.models import InteractionMode, PolicyDecision, ToolRisk
 from cherry.core.policy import ToolPolicyContext, evaluate_tool_policy
 from cherry.core.tools import (
     AgentResult,
@@ -78,6 +78,11 @@ class AgentRunner:
             screen_image,
         )
         records: list[ToolExecutionRecord] = []
+        effective_mode = (
+            InteractionMode.EXPLAIN
+            if self.mode is InteractionMode.AUTO
+            else self.mode
+        )
 
         for turn_number in range(1, self.max_turns + 1):
             if not turn.tool_calls:
@@ -85,6 +90,7 @@ class AgentRunner:
                     text=turn.text or "The model completed without a text response.",
                     executions=tuple(records),
                     turns=turn_number,
+                    effective_mode=effective_mode,
                 )
 
             results: list[ToolCallResult] = []
@@ -101,6 +107,13 @@ class AgentRunner:
                     continue
 
                 self.progress_callback(f"Model requested {tool.name}...")
+                if self.mode is InteractionMode.AUTO:
+                    proposed_mode = self._automatic_mode_for_risk(tool.risk)
+                    if self._mode_rank(proposed_mode) > self._mode_rank(effective_mode):
+                        effective_mode = proposed_mode
+                        self.progress_callback(
+                            f"Auto selected {effective_mode.value.title()} for this request..."
+                        )
                 decision = evaluate_tool_policy(
                     ToolPolicyContext(
                         mode=self.mode,
@@ -173,18 +186,48 @@ class AgentRunner:
                 " No screenshot is available. Do not guess coordinates; explain using known "
                 "labels or ask the user for more context."
             )
+        mode_instruction = (
+            "AUTO mode is selected. Infer the least-powerful interaction needed from the "
+            "user's request: explain without tools when possible, use guidance only when the "
+            "user asks to point/show where, and perform write actions only when the user "
+            "explicitly asks to click, open, type, press, move, or otherwise change the app."
+            if self.mode is InteractionMode.AUTO
+            else f"The user selected {self.mode.value.upper()} mode."
+        )
         return (
             "You are CHERRY, a concise Windows cursor-side assistant. "
             f"The active application is {application!r} and its window title is {title!r}. "
             f"{visual_context} "
-            f"The user selected {self.mode.value.upper()} mode. "
+            f"{mode_instruction} "
+            "If the requested application is not active, first list visible windows and "
+            "activate only an exact handle returned by that fresh list. Re-check the active "
+            "window after launches, loading transitions, or title changes. "
             "Use tools only when they materially help. Never claim an action succeeded unless "
-            "the tool result confirms it. In EXPLAIN mode, only inspect and explain. In GUIDE "
-            "mode, you may inspect and visually point but must not change application state. "
+            "the resulting application state is verified; successful input dispatch alone is "
+            "not proof that the requested state changed. In EXPLAIN mode, only inspect and "
+            "explain. In GUIDE mode, you may inspect and visually point but must not change "
+            "application state. "
             "In ACT mode, you may perform available actions. If a tool is blocked or rejected, "
             "explain that clearly and suggest the required mode or approval. Keep the final "
             "answer short and state what was actually done."
         )
+
+    @staticmethod
+    def _automatic_mode_for_risk(risk: ToolRisk) -> InteractionMode:
+        if risk is ToolRisk.GUIDE:
+            return InteractionMode.GUIDE
+        if risk is ToolRisk.READ:
+            return InteractionMode.EXPLAIN
+        return InteractionMode.ACT
+
+    @staticmethod
+    def _mode_rank(mode: InteractionMode) -> int:
+        return {
+            InteractionMode.AUTO: 0,
+            InteractionMode.EXPLAIN: 0,
+            InteractionMode.GUIDE: 1,
+            InteractionMode.ACT: 2,
+        }[mode]
 
     @staticmethod
     def _blocked_message(decision: PolicyDecision) -> str:

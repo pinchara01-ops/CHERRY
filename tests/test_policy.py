@@ -60,3 +60,34 @@ def test_arbitrary_code_starts_disabled() -> None:
     )
     assert decision is PolicyDecision.DENY
 
+
+def test_auto_mode_allows_the_model_to_choose_safe_desktop_risk() -> None:
+    assert (
+        evaluate_tool_policy(
+            ToolPolicyContext(mode=InteractionMode.AUTO, risk=ToolRisk.GUIDE)
+        )
+        is PolicyDecision.ALLOW
+    )
+    assert (
+        evaluate_tool_policy(
+            ToolPolicyContext(
+                mode=InteractionMode.AUTO,
+                risk=ToolRisk.WRITE,
+                server_trusted=True,
+            )
+        )
+        is PolicyDecision.ALLOW
+    )
+
+
+def test_auto_mode_still_requires_approval_for_untrusted_writes() -> None:
+    decision = evaluate_tool_policy(
+        ToolPolicyContext(
+            mode=InteractionMode.AUTO,
+            risk=ToolRisk.WRITE,
+            server_trusted=False,
+        )
+    )
+
+    assert decision is PolicyDecision.REQUIRE_APPROVAL
+

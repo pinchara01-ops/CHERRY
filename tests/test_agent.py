@@ -11,6 +11,7 @@ class ScriptedSession:
     def __init__(self, turns: list[ModelTurn]) -> None:
         self.turns = iter(turns)
         self.results: list[ToolCallResult] = []
+        self.system_prompt = ""
 
     async def start(
         self,
@@ -19,6 +20,7 @@ class ScriptedSession:
         tools: Sequence[ToolDefinition],
         screen_image: str | None = None,
     ) -> ModelTurn:
+        self.system_prompt = system_prompt
         assert system_prompt
         assert user_prompt
         assert tools
@@ -114,3 +116,28 @@ def test_untrusted_write_uses_approval_callback() -> None:
 
     assert approvals == [("test_tool", {})]
     assert executor.calls == []
+
+
+def test_auto_mode_chooses_act_when_model_requests_a_trusted_write() -> None:
+    tool = _tool(ToolRisk.WRITE)
+    model = ScriptedSession(
+        [
+            ModelTurn(tool_calls=(ToolCall("call-1", tool.name, {}),)),
+            ModelTurn(text="Opened it."),
+        ]
+    )
+    progress: list[str] = []
+    executor = RecordingExecutor()
+    runner = AgentRunner(
+        model,
+        executor,
+        InteractionMode.AUTO,
+        progress_callback=progress.append,
+    )
+
+    result = asyncio.run(runner.run("Open it", [tool], "test.exe", "Test"))
+
+    assert executor.calls == [("test_tool", {})]
+    assert result.effective_mode is InteractionMode.ACT
+    assert "least-powerful" in model.system_prompt
+    assert any("Auto selected Act" in message for message in progress)

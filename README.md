@@ -2,7 +2,9 @@
 
 CHERRY is a Windows-first cursor-side AI companion. It understands the active application, explains unfamiliar interfaces, points to relevant controls, and performs approved actions through Model Context Protocol (MCP) servers.
 
-The product has three interaction modes:
+The product has four interaction modes:
+
+- **Auto** chooses the least-powerful mode required by each request while preserving approvals.
 
 - **Explain** reads context and answers without changing application state.
 - **Guide** moves your existing Windows pointer and adds a nearby guidance label without clicking.
@@ -13,9 +15,9 @@ The product has three interaction modes:
 CHERRY now runs the full local host loop:
 
 - Windows active-application detection
-- Active-window screenshot context for vision-capable models
+- Active-window screenshot context for vision-capable models, including a foreground fallback for GPU-rendered apps
 - Clicky-inspired cursor palette summoned with `Ctrl+Alt+Space`
-- Explain, Guide, and policy-gated Act modes
+- Auto, Explain, Guide, and policy-gated Act modes
 - Native Windows pointing, clicking, typing, and shortcut tools
 - Cloud-model onboarding with API keys stored in Windows Credential Manager
 - Active model selection synchronized across Companion and Models, and saved between launches

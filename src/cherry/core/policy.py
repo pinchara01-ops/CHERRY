@@ -24,6 +24,20 @@ def evaluate_tool_policy(context: ToolPolicyContext) -> PolicyDecision:
     if context.risk is ToolRisk.READ:
         return PolicyDecision.ALLOW
 
+    if context.mode is InteractionMode.AUTO:
+        if context.risk is ToolRisk.GUIDE:
+            return PolicyDecision.ALLOW
+        if context.risk in {ToolRisk.EXTERNAL, ToolRisk.DESTRUCTIVE}:
+            return (
+                PolicyDecision.ALLOW
+                if context.approval_granted
+                else PolicyDecision.REQUIRE_APPROVAL
+            )
+        if context.risk is ToolRisk.WRITE:
+            if context.server_trusted or context.approval_granted:
+                return PolicyDecision.ALLOW
+            return PolicyDecision.REQUIRE_APPROVAL
+
     if context.risk is ToolRisk.GUIDE:
         if context.mode in {InteractionMode.GUIDE, InteractionMode.ACT}:
             return PolicyDecision.ALLOW

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "cherry-desktop"
-version = "0.2.2"
+version = "0.3.0"
 description = "A Windows-first cursor-side MCP companion"
 readme = "README.md"
 requires-python = ">=3.11"

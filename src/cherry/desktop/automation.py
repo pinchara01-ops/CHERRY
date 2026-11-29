@@ -7,7 +7,7 @@ from typing import Any
 
 from cherry.core.models import ToolRisk
 from cherry.core.tools import ToolDefinition
-from cherry.desktop.windows import get_active_window
+from cherry.desktop.windows import ActiveWindow, get_active_window, list_visible_windows
 
 KEYEVENTF_KEYUP = 0x0002
 KEYEVENTF_UNICODE = 0x0004
@@ -108,6 +108,33 @@ def desktop_tool_definitions() -> list[ToolDefinition]:
             description="Read the current mouse pointer's absolute screen coordinates.",
             input_schema=empty_object,
             risk=ToolRisk.READ,
+            source="desktop",
+            trusted=True,
+        ),
+        ToolDefinition(
+            name="desktop_list_windows",
+            description=(
+                "List visible top-level Windows applications and their exact window handles. "
+                "Use this when the requested application is not currently active."
+            ),
+            input_schema=empty_object,
+            risk=ToolRisk.READ,
+            source="desktop",
+            trusted=True,
+        ),
+        ToolDefinition(
+            name="desktop_activate_window",
+            description=(
+                "Activate a visible window using an exact handle returned by a fresh "
+                "desktop_list_windows call."
+            ),
+            input_schema={
+                "type": "object",
+                "properties": {"window_handle": {"type": "integer", "minimum": 1}},
+                "required": ["window_handle"],
+                "additionalProperties": False,
+            },
+            risk=ToolRisk.WRITE,
             source="desktop",
             trusted=True,
         ),
@@ -235,6 +262,10 @@ class WindowsAutomation:
             )
         time.sleep(0.08)
 
+    def activate_window(self, handle: int) -> None:
+        self.target_window_handle = handle
+        self.focus_target()
+
     def cursor_position(self) -> tuple[int, int]:
         point = wintypes.POINT()
         if not self.user32.GetCursorPos(ctypes.byref(point)):
@@ -304,8 +335,13 @@ class WindowsAutomation:
 
 
 class DesktopToolExecutor:
-    def __init__(self, automation: WindowsAutomation) -> None:
+    def __init__(
+        self,
+        automation: WindowsAutomation,
+        window_provider: Callable[[], list[ActiveWindow]] = list_visible_windows,
+    ) -> None:
         self.automation = automation
+        self.window_provider = window_provider
 
     async def execute(self, tool: ToolDefinition, arguments: dict[str, Any]) -> str:
         if tool.name == "desktop_get_active_window":
@@ -323,6 +359,39 @@ class DesktopToolExecutor:
         if tool.name == "desktop_get_cursor_position":
             x, y = self.automation.cursor_position()
             return json.dumps({"x": x, "y": y})
+        if tool.name == "desktop_list_windows":
+            return json.dumps(
+                [
+                    {
+                        "window_handle": window.handle,
+                        "executable": window.executable_name,
+                        "title": window.title,
+                        "bounds": [window.left, window.top, window.right, window.bottom],
+                    }
+                    for window in self.window_provider()
+                ],
+                ensure_ascii=False,
+            )
+        if tool.name == "desktop_activate_window":
+            handle = int(arguments["window_handle"])
+            match = next(
+                (window for window in self.window_provider() if window.handle == handle),
+                None,
+            )
+            if match is None:
+                raise ValueError(
+                    "Window handle is not present in the fresh visible window catalog."
+                )
+            self.automation.activate_window(handle)
+            return json.dumps(
+                {
+                    "action": "Activated visible window.",
+                    "executable": match.executable_name,
+                    "title": match.title,
+                    "window_handle": match.handle,
+                },
+                ensure_ascii=False,
+            )
         if tool.name == "desktop_guide_pointer":
             self.automation.move_cursor(int(arguments["x"]), int(arguments["y"]))
             self.automation.guide_callback(

@@ -2,6 +2,7 @@ from enum import StrEnum
 
 
 class InteractionMode(StrEnum):
+    AUTO = "auto"
     EXPLAIN = "explain"
     GUIDE = "guide"
     ACT = "act"

@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, Qt, 
 from PySide6.QtGui import QColor, QGuiApplication, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QHBoxLayout,
@@ -29,6 +31,7 @@ from cherry.core.agent import AgentRunner
 from cherry.core.models import InteractionMode
 from cherry.core.tools import AgentResult, ToolDefinition
 from cherry.desktop.automation import DesktopToolExecutor, WindowsAutomation
+from cherry.desktop.capture import image_has_visual_detail
 from cherry.desktop.overlay import CursorCompanionOverlay
 from cherry.desktop.windows import ActiveWindow, get_active_window
 from cherry.integrations.catalog import build_tool_catalog
@@ -377,13 +380,16 @@ class CherryMainWindow(QMainWindow):
         active_bounds = (
             (active.left, active.top, active.right, active.bottom) if active else None
         )
+        mode = self._selected_mode()
         screen_image = (
-            self._capture_window(active)
+            self._capture_window(
+                active,
+                restore_cherry=mode is InteractionMode.EXPLAIN,
+            )
             if active and self.screenshot_input.isChecked()
             else None
         )
         servers = self.registry.matching_servers(active_application)
-        mode = self._selected_mode()
         api_key = self.provider_registry.get_api_key(provider.id)
 
         self.agent_running = True
@@ -517,7 +523,12 @@ class CherryMainWindow(QMainWindow):
             return
         self.agent_signals.finished.emit(outcome)
 
-    def _capture_window(self, active: ActiveWindow) -> str | None:
+    def _capture_window(
+        self,
+        active: ActiveWindow,
+        *,
+        restore_cherry: bool = False,
+    ) -> str | None:
         center = QPoint(
             (active.left + active.right) // 2,
             (active.top + active.bottom) // 2,
@@ -526,7 +537,30 @@ class CherryMainWindow(QMainWindow):
         if not screen:
             return None
         pixmap = screen.grabWindow(active.handle)
-        if pixmap.isNull():
+        if pixmap.isNull() or not image_has_visual_detail(pixmap.toImage()):
+            was_visible = self.isVisible()
+            self.overlay.hide()
+            self.hide()
+            QApplication.processEvents()
+            try:
+                WindowsAutomation(target_window_handle=active.handle).focus_target()
+                time.sleep(0.2)
+                QApplication.processEvents()
+                geometry = screen.geometry()
+                pixmap = screen.grabWindow(
+                    0,
+                    active.left - geometry.left(),
+                    active.top - geometry.top(),
+                    max(1, active.right - active.left),
+                    max(1, active.bottom - active.top),
+                )
+            finally:
+                if restore_cherry and was_visible:
+                    self.show()
+                    self.raise_()
+                    self.activateWindow()
+                    QApplication.processEvents()
+        if pixmap.isNull() or not image_has_visual_detail(pixmap.toImage()):
             return None
         encoded = QByteArray()
         buffer = QBuffer(encoded)
@@ -573,9 +607,14 @@ class CherryMainWindow(QMainWindow):
             lines.extend(["", "Connector warnings:"])
             lines.extend(f"• {warning}" for warning in outcome.warnings)
         self.response_view.setPlainText("\n".join(lines))
+        auto_summary = (
+            f" Auto selected {result.effective_mode.value.title()}."
+            if self._selected_mode() is InteractionMode.AUTO
+            else ""
+        )
         self.status_label.setText(
             f"Completed in {result.turns} model turn(s) with "
-            f"{len(result.executions)} tool request(s)."
+            f"{len(result.executions)} tool request(s).{auto_summary}"
         )
         self.show()
         self.raise_()
