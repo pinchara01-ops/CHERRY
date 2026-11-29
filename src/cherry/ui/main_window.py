@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QPalette
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -47,6 +47,7 @@ from cherry.ui.add_server_dialog import AddServerDialog
 from cherry.ui.cursor_palette import CursorPalette
 from cherry.ui.memory_dialog import MemoryDialog
 from cherry.ui.stop_button import StopButton
+from cherry.ui.whiteboard import Whiteboard
 from cherry.voice import VoiceRecorder
 
 CONSENT_TIMEOUT_SECONDS = 120
@@ -90,6 +91,8 @@ class CherryMainWindow(QMainWindow):
         self._updating_provider_selection = False
         self.overlay = CursorCompanionOverlay()
         self.annotations = AnnotationOverlay()
+        self.whiteboard = Whiteboard()
+        self.whiteboard.next_requested.connect(self._next_lesson_step)
         self.drawing: TurnResult | None = None
         self._drawing_window: ActiveWindow | None = None
         self._drawing_deadline = 0.0
@@ -461,6 +464,7 @@ class CherryMainWindow(QMainWindow):
             self.status_label.setText("Stopping...")
             return
         self._clear_pointer()
+        self.whiteboard.hide()
         self.status_label.setText("Stopped.")
 
     def _screenshot_toggled(self, checked: bool) -> None:
@@ -471,6 +475,7 @@ class CherryMainWindow(QMainWindow):
             return
         self.runtime.new_task()
         self._clear_pointer()
+        self.whiteboard.hide()
         self.response_view.clear()
         self.status_label.setText("Started a new task.")
 
@@ -581,6 +586,25 @@ class CherryMainWindow(QMainWindow):
         self.desktop.automation.left_button_pressed()  # forget earlier clicks
         self.annotations.draw(result.shapes, result.area)
         self.stop_button.summon()
+
+    def _show_whiteboard(self, result: TurnResult) -> None:
+        """Dock on the side away from whatever is being pointed at or boxed."""
+
+        centres = [to_logical(*shape.bounds.center) for shape in result.shapes]
+        if result.point:
+            centres.append(to_logical(result.point.x, result.point.y))
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if centres:
+            screen = QGuiApplication.screenAt(centres[0]) or screen
+        area = screen.availableGeometry()
+        on_left = bool(centres) and (
+            sum(point.x() for point in centres) / len(centres) > area.center().x()
+        )
+        self.whiteboard.present(result.board, result.text, area, on_left)
+
+    def _next_lesson_step(self) -> None:
+        if not self.agent_running:
+            self.start_turn("next", from_window=False)
 
     def _show_caption(self, text: str) -> None:
         """Sit just above the Stop button, away from the drawings."""
@@ -705,8 +729,13 @@ class CherryMainWindow(QMainWindow):
         drawn = bool(result.shapes and result.area)
         if drawn:
             self._show_drawing(result)
+        if result.board:
+            self._show_whiteboard(result)
         if point:
-            if drawn:
+            if result.board:
+                # The words are on the whiteboard; the bubble only names the spot.
+                self.overlay.point_to(to_logical(point.x, point.y), point.label)
+            elif drawn:
                 self._show_caption(result.text)
             else:
                 self.overlay.point_to(
@@ -721,6 +750,9 @@ class CherryMainWindow(QMainWindow):
             )
             # Stays up while CHERRY is still waiting for the user's click.
             self.stop_button.summon()
+            return
+        if result.board:
+            self.overlay.hide()
             return
         if drawn:
             self._show_caption(result.text)

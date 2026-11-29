@@ -28,6 +28,9 @@ The one setting is **CHERRY may act on screen: Ask first / Never**.
 
 - Cursor palette summoned with `Ctrl+Alt+Space`
 - On-screen highlights, circles and arrows: ask CHERRY to highlight something or give a tour
+- A **whiteboard** beside your page: ask "teach me unit 2" or "draw this as a flowchart".
+  It draws flowcharts, mind maps, timelines, bar and line charts, and **Next** continues the
+  lesson. It reads only what is visible, so scroll the document as you go
 - **Show CHERRY in recordings** for demos; the model's screenshot still leaves CHERRY out
 - The pointer glides to its target so viewers can follow it
 - Pointing aimed with UI Automation control bounds, falling back to screenshot pixels for

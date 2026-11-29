@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
 
+from cherry.core.board import Board
 from cherry.core.models import PolicyDecision, ScreenPermission, ToolRisk
 from cherry.core.observation import Observation, Rect
 from cherry.core.policy import ToolPolicyContext, evaluate_tool_policy
@@ -121,6 +122,7 @@ class TurnResult:
     area: Rect | None = None
     """The observed window the shapes were drawn against."""
     window_handle: int | None = None
+    board: Board | None = None
 
 
 ToolProvider = Callable[[str], Awaitable[ToolSet]]
@@ -470,6 +472,8 @@ class TurnPipeline:
         shapes, unplaced = resolve_shapes(observation, reply.drawings)
         if unplaced:
             self.progress(f"Could not place {unplaced} drawing(s).")
+        if reply.board_failed:
+            self.progress("Could not draw that diagram.")
         point = self._place_pointer(reply.point, observation)
         saved = reply.notes if user_asked_to_remember(request) else ()
         for note in saved:
@@ -481,6 +485,7 @@ class TurnPipeline:
             records,
             point.label if point else None,
             [shape.label or shape.kind.value for shape in shapes],
+            reply.board.summary() if reply.board else None,
         )
         if saved:
             # Shown to the user, so nothing is remembered behind their back.
@@ -496,6 +501,7 @@ class TurnPipeline:
             shapes,
             observation.bounds if shapes else None,
             observation.window_handle,
+            reply.board,
         )
 
     def _place_pointer(
@@ -536,6 +542,7 @@ class TurnPipeline:
         records: list[ToolExecutionRecord],
         pointed_at: str | None,
         drew: list[str] | None = None,
+        board: str | None = None,
     ) -> None:
         notes = []
         done = [record.name for record in records if not record.blocked]
@@ -545,6 +552,8 @@ class TurnPipeline:
             notes.append(f"pointed at: {pointed_at}")
         if drew:
             notes.append(f"drew on: {', '.join(drew)}")
+        if board:
+            notes.append(f"whiteboard: {board}")
         # The note sits on the user's side: models copy whatever past replies contain.
         note = f"\n[What CHERRY did then: {'; '.join(notes)}]" if notes else ""
         self.memory.remember(Exchange(f"{request}{note}", answer))

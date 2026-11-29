@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 
+from cherry.core.board import Board, parse_board
 from cherry.core.shapes import ShapeKind
 
 _TAG = re.compile(r"\[(POINT|TASK|GOAL|REMEMBER|BOX|CIRCLE|ARROW):([^\[\]]*)\]", re.IGNORECASE)
@@ -33,6 +34,12 @@ class Reply:
     goal: str | None = None
     drawings: tuple[DrawRequest, ...] = ()
     notes: tuple[str, ...] = ()
+    board: Board | None = None
+    board_failed: bool = False
+
+
+# JSON holds brackets, so the board is a block taken out before the other tags are read.
+_BOARD = re.compile(r"\[BOARD\](.*?)(?:\[/BOARD\]|\Z)", re.IGNORECASE | re.DOTALL)
 
 
 _ASKS_TO_REMEMBER = re.compile(
@@ -103,6 +110,9 @@ def parse_reply(text: str) -> Reply:
     goal = None
     drawings: list[DrawRequest] = []
     notes: list[str] = []
+    blocks = _BOARD.findall(text)
+    board = parse_board(blocks[-1]) if blocks else None
+    text = _BOARD.sub("", text)
     for match in _TAG.finditer(text):
         kind, body = match[1].upper(), match[2]
         if kind == "POINT":
@@ -119,4 +129,13 @@ def parse_reply(text: str) -> Reply:
             if drawing:
                 drawings.append(drawing)
     cleaned = re.sub(r"[ \t]+(?=\n|$)", "", _TAG.sub("", text)).strip()
-    return Reply(cleaned, point, task_done, goal, tuple(drawings), tuple(notes))
+    return Reply(
+        cleaned,
+        point,
+        task_done,
+        goal,
+        tuple(drawings),
+        tuple(notes),
+        board,
+        bool(blocks) and board is None,
+    )
