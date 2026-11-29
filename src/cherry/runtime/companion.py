@@ -1,5 +1,6 @@
 """Wires the user's configured model and MCP servers into one long-lived pipeline."""
 
+import threading
 from collections.abc import Callable
 
 from cherry.core.models import ScreenPermission
@@ -56,7 +57,12 @@ class CompanionRuntime:
     def new_task(self) -> None:
         self.memory.clear()
 
-    async def run(self, request: str, permission: ScreenPermission) -> TurnResult:
+    async def run(
+        self,
+        request: str,
+        permission: ScreenPermission,
+        stop_requested: threading.Event | None = None,
+    ) -> TurnResult:
         problem = self.configuration_problem()
         if problem:
             raise RuntimeError(problem)
@@ -78,5 +84,6 @@ class CompanionRuntime:
             consent=self.consent,
             progress=self.progress,
             screen_permission=permission,
+            stop_requested=stop_requested,
         )
         return await pipeline.run(request)

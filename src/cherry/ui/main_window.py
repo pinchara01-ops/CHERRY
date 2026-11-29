@@ -42,6 +42,7 @@ from cherry.runtime.point_watch import PointState, PointWatcher
 from cherry.ui.add_provider_dialog import AddProviderDialog
 from cherry.ui.add_server_dialog import AddServerDialog
 from cherry.ui.cursor_palette import CursorPalette
+from cherry.ui.stop_button import StopButton
 from cherry.voice import VoiceRecorder
 
 CONSENT_TIMEOUT_SECONDS = 120
@@ -99,6 +100,9 @@ class CherryMainWindow(QMainWindow):
         self.agent_signals.transcription_failed.connect(self._transcription_failed)
         self.agent_running = False
         self._requested_from_window = False
+        self._stop_requested = threading.Event()
+        self.stop_button = StopButton()
+        self.stop_button.clicked.connect(self.stop_cherry)
         self.point_watcher: PointWatcher | None = None
         self._include_screenshot = True
         self.desktop = WindowsDesktop(include_screenshot=lambda: self._include_screenshot)
@@ -384,6 +388,9 @@ class CherryMainWindow(QMainWindow):
         permission = ScreenPermission(self.permission_input.currentData())
         self.agent_running = True
         self._requested_from_window = from_window
+        # A new event per turn, so an earlier Stop can never cancel this one.
+        self._stop_requested = threading.Event()
+        self.stop_button.summon()
         self.run_button.setEnabled(False)
         self.response_view.clear()
         self.status_label.setText("Looking at the screen...")
@@ -391,7 +398,7 @@ class CherryMainWindow(QMainWindow):
         self.hide()
         thread = threading.Thread(
             target=self._agent_worker,
-            args=(prompt, permission),
+            args=(prompt, permission, self._stop_requested),
             daemon=True,
             name="cherry-turn",
         )
@@ -414,6 +421,16 @@ class CherryMainWindow(QMainWindow):
             self.desktop.automation.activate_window(target.handle)
         except RuntimeError as error:
             self.status_label.setText(str(error))
+
+    def stop_cherry(self) -> None:
+        """Stop the running turn, or dismiss the hint CHERRY is showing."""
+
+        if self.agent_running:
+            self._stop_requested.set()
+            self.status_label.setText("Stopping...")
+            return
+        self._clear_pointer()
+        self.status_label.setText("Stopped.")
 
     def _screenshot_toggled(self, checked: bool) -> None:
         self._include_screenshot = checked
@@ -480,9 +497,11 @@ class CherryMainWindow(QMainWindow):
         self.voice_button.setText("Start voice")
         self.status_label.setText(f"Voice input failed: {error}")
 
-    def _agent_worker(self, prompt: str, permission: ScreenPermission) -> None:
+    def _agent_worker(
+        self, prompt: str, permission: ScreenPermission, stop: threading.Event
+    ) -> None:
         try:
-            result = asyncio.run(self.runtime.run(prompt, permission))
+            result = asyncio.run(self.runtime.run(prompt, permission, stop))
         except Exception as error:
             self.agent_signals.failed.emit(str(error) or type(error).__name__)
             return
@@ -555,6 +574,8 @@ class CherryMainWindow(QMainWindow):
     def _clear_pointer(self) -> None:
         self.point_watcher = None
         self.overlay.hide()
+        if not self.agent_running:
+            self.stop_button.hide()
 
     def _agent_progress(self, message: str) -> None:
         self.status_label.setText(message)
@@ -570,6 +591,7 @@ class CherryMainWindow(QMainWindow):
 
     def _agent_finished(self, result: TurnResult) -> None:
         self.agent_running = False
+        self.stop_button.hide()
         self.run_button.setEnabled(True)
         lines = [result.text]
         if result.executions:
@@ -600,6 +622,8 @@ class CherryMainWindow(QMainWindow):
             self.point_watcher = PointWatcher(
                 point, self.desktop.automation.left_button_pressed()
             )
+            # Stays up while CHERRY is still waiting for the user's click.
+            self.stop_button.summon()
             return
         if self._requested_from_window:
             self.overlay.hide()

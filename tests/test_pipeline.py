@@ -1,5 +1,6 @@
 import asyncio
 import sys
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -308,3 +309,39 @@ def test_real_stdio_mcp_server_runs_inside_the_loop() -> None:
 
     assert not result.executions[0].blocked
     assert "round trip" in model.results[0].output
+
+
+def test_stop_interrupts_a_slow_model_call() -> None:
+    stop = threading.Event()
+    memory = ConversationMemory()
+
+    class SlowModel(ScriptedModel):
+        async def start(self, *args, **kwargs):
+            stop.set()
+            await asyncio.sleep(30)
+            raise AssertionError("the call should have been cancelled")
+
+    desktop = FakeDesktop()
+    result = run(build(SlowModel(), desktop, memory, stop_requested=stop))
+
+    assert result.status is TurnStatus.PAUSED
+    assert "Stop" in result.text
+    assert desktop.actions == []
+    assert memory.task.status is TaskStatus.PAUSED
+
+
+def test_stop_during_the_consent_question_prevents_the_action() -> None:
+    stop = threading.Event()
+    desktop = FakeDesktop()
+    model = ScriptedModel(use(CLICK), say("unused"))
+    pipeline = build(
+        model,
+        desktop,
+        consent=lambda _request: stop.set() or True,
+        stop_requested=stop,
+    )
+
+    result = run(pipeline)
+
+    assert result.status is TurnStatus.PAUSED
+    assert desktop.actions == []

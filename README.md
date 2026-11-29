@@ -93,7 +93,9 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
 - Reading the screen and read-only tools are always allowed.
 - Screen actions need your consent once per task, one action at a time. Consent lasts until
   the task is finished, the goal changes or you take over.
-- Pressing `Esc` or moving the mouse while CHERRY is driving pauses it.
+- A **Stop CHERRY** button stays at the bottom of the screen while CHERRY works or waits for
+  your click. Pressing it, pressing `Esc`, or moving the mouse while CHERRY is driving pauses
+  it; say "continue" to resume.
 - Input is refused if the active window changed since CHERRY last looked.
 - Untrusted MCP writes, and external or destructive calls, are approved one by one.
 - MCP servers describe their own tools as read-only or destructive; CHERRY relies on those

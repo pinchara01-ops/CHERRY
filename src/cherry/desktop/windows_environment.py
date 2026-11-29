@@ -46,6 +46,19 @@ def window_bounds(window: ActiveWindow) -> Rect:
     )
 
 
+def _process_at(x: int, y: int) -> int:
+    """Process that would receive a click here. Click-through overlays are skipped."""
+
+    user32 = ctypes.WinDLL("user32")
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = wintypes.HWND
+    process_id = wintypes.DWORD()
+    handle = user32.WindowFromPoint(wintypes.POINT(x, y))
+    if handle:
+        user32.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(process_id))
+    return process_id.value
+
+
 class WindowsDesktop:
     def __init__(
         self,
@@ -118,6 +131,10 @@ class WindowsDesktop:
         self.automation.move_cursor(x, y)
 
     def click(self, x: int, y: int, button: str, count: int) -> None:
+        if _process_at(x, y) == os.getpid():
+            raise RuntimeError(
+                "Nothing was clicked: one of CHERRY's own windows covers that spot."
+            )
         self.automation.click(button, count, x, y)
 
     def type_text(self, text: str) -> None:

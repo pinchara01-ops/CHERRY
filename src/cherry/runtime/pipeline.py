@@ -4,6 +4,7 @@ observe -> context -> model -> respond -> (act once, observe again) -> remember
 """
 
 import asyncio
+import threading
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -32,6 +33,8 @@ from cherry.runtime.context import (
 from cherry.runtime.reply import PointRequest, parse_reply
 
 MAXIMUM_STEPS = 12
+STOP_POLL_SECONDS = 0.1
+STOPPED = "you pressed Stop"
 SKIPPED = (
     "Skipped: one action per step. Check the new observation, then request it again if it "
     "is still needed."
@@ -135,6 +138,7 @@ class TurnPipeline:
         progress: ProgressCallback = lambda _message: None,
         screen_permission: ScreenPermission = ScreenPermission.ASK,
         maximum_steps: int = MAXIMUM_STEPS,
+        stop_requested: threading.Event | None = None,
     ) -> None:
         self.session_factory = session_factory
         self.desktop = desktop
@@ -145,13 +149,27 @@ class TurnPipeline:
         self.progress = progress
         self.screen_permission = screen_permission
         self.maximum_steps = maximum_steps
+        self.stop_requested = stop_requested or threading.Event()
 
     async def run(self, request: str) -> TurnResult:
+        """Run one turn. Setting `stop_requested` from any thread ends it promptly."""
+
+        turn = asyncio.create_task(self._turn(request))
+        while not turn.done():
+            await asyncio.wait({turn}, timeout=STOP_POLL_SECONDS)
+            if self.stop_requested.is_set() and not turn.done():
+                # Interrupts a slow model or connector call, not just the next step.
+                turn.cancel()
+                await asyncio.wait({turn})
+        return turn.result()
+
+    async def _turn(self, request: str) -> TurnResult:
         task = self.memory.begin_turn(request)
         records: list[ToolExecutionRecord] = []
         warnings: tuple[str, ...] = ()
         steps = 0
         try:
+            self._check_stop(include_pointer=False)
             self.progress("Looking at the screen...")
             observation = await asyncio.to_thread(self.desktop.observe)
             external = await self.tool_provider(observation.application)
@@ -197,23 +215,42 @@ class TurnPipeline:
                     observation.image,
                 )
         except _Paused as pause:
-            task.screen_consent = None
-            return self._stop(
-                request,
-                TurnStatus.PAUSED,
-                f"Paused because {pause}. Say continue when you want me to carry on.",
-                records,
-                steps,
-                warnings,
-            )
+            return self._pause(request, str(pause), records, steps, warnings)
+        except asyncio.CancelledError:
+            if not self.stop_requested.is_set():
+                raise
+            return self._pause(request, STOPPED, records, steps, warnings)
         except Exception as error:
             # Keep continuity: the next turn should know this one did not finish.
             task.status = TaskStatus.PAUSED
             self._remember(request, f"(stopped by an error: {error})", records, None)
             raise
+        if self.stop_requested.is_set():
+            return self._pause(request, STOPPED, records, steps, warnings)
         return self._answer(request, turn.text, observation, records, steps, warnings)
 
+    def _pause(
+        self,
+        request: str,
+        reason: str,
+        records: list[ToolExecutionRecord],
+        steps: int,
+        warnings: tuple[str, ...],
+    ) -> TurnResult:
+        if self.memory.task:
+            self.memory.task.screen_consent = None
+        return self._stop(
+            request,
+            TurnStatus.PAUSED,
+            f"Paused because {reason}. Say continue when you want me to carry on.",
+            records,
+            steps,
+            warnings,
+        )
+
     def _check_stop(self, *, include_pointer: bool) -> None:
+        if self.stop_requested.is_set():
+            raise _Paused(STOPPED)
         reason = self.desktop.takeover_reason(include_pointer=include_pointer)
         if reason:
             raise _Paused(reason)
@@ -251,6 +288,8 @@ class TurnPipeline:
                     # Answering the consent question moved the mouse.
                     self.desktop.arm_takeover()
                 self._check_stop(include_pointer=True)
+            # Stop may have been pressed while a consent question was open.
+            self._check_stop(include_pointer=False)
             result, record = await self._execute(tool, call, observation)
             results.append(result)
             records.append(record)
