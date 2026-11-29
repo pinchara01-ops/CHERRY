@@ -40,6 +40,19 @@ The one setting is **CHERRY may act on screen: Ask first / Never**.
 - Local stdio and remote Streamable HTTP MCP servers, matched per application
 - Secure bearer-token storage for remote MCP servers
 
+## Memory
+
+CHERRY keeps the current task, the last 10 exchanges, a journal of the last 40 tasks and up
+to 30 notes in `%LOCALAPPDATA%\CHERRY\memory.json`, so you can close it and ask "what
+were we doing yesterday?" later. Say "remember that ..." to save a note; CHERRY shows what
+it saved. A note is accepted only when your own request asks for one, never from screen
+text or tool results. **Memory** shows and deletes what is stored; **New task** ends the
+current task but keeps notes and the journal. A task idle for six hours is not resumed
+unless you say "continue" or similar.
+
+The file is unencrypted and its contents are sent to your model provider with requests.
+Consent to act on screen is never saved.
+
 ## Development setup
 
 Requirements:
@@ -88,7 +101,7 @@ tests/            unit, protocol and loop tests
 ```
 
 Extension points: `desktop/environment.py` (another desktop backend or richer actions),
-`runtime/context.py` `Memory` (cross-day memory), `ModelSession` (model routing) and the
+`runtime/memory.py` `Memory` (searchable memory), `ModelSession` (model routing) and the
 `TurnPipeline` constructor (background agents).
 
 ## Safety
@@ -114,4 +127,4 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
   provider.
 - OAuth browser handshakes are not automatic. Remote MCP bearer tokens are supported.
 - Consent covers a whole task, including any destructive click inside it.
-- Memory holds the last 10 exchanges and is lost when CHERRY closes.
+- Memory is a recent-history list, not a search over everything you have ever asked.

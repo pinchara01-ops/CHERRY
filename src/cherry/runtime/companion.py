@@ -10,7 +10,7 @@ from cherry.integrations.executor import McpToolExecutor
 from cherry.integrations.registry import McpRegistry
 from cherry.providers.client import create_model_session
 from cherry.providers.registry import ProviderRegistry
-from cherry.runtime.context import ConversationMemory, Memory
+from cherry.runtime.memory import ConversationMemory, Memory
 from cherry.runtime.pipeline import (
     ConsentCallback,
     ModelSession,

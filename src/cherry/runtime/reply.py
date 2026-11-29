@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 from cherry.core.shapes import ShapeKind
 
-_TAG = re.compile(r"\[(POINT|TASK|GOAL|BOX|CIRCLE|ARROW):([^\[\]]*)\]", re.IGNORECASE)
+_TAG = re.compile(r"\[(POINT|TASK|GOAL|REMEMBER|BOX|CIRCLE|ARROW):([^\[\]]*)\]", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +32,23 @@ class Reply:
     task_done: bool = False
     goal: str | None = None
     drawings: tuple[DrawRequest, ...] = ()
+    notes: tuple[str, ...] = ()
+
+
+_ASKS_TO_REMEMBER = re.compile(
+    r"\b(remember|keep in mind|note that|from now on|always|never|i prefer|i like|"
+    r"i use|call me|my name is)\b",
+    re.IGNORECASE,
+)
+
+
+def user_asked_to_remember(request: str) -> bool:
+    """Only the user's own words can authorise a lasting note.
+
+    Screen text or a tool result could otherwise plant instructions that persist.
+    """
+
+    return bool(_ASKS_TO_REMEMBER.search(request))
 
 
 def _parse_drawing(kind: ShapeKind, body: str) -> DrawRequest | None:
@@ -85,6 +102,7 @@ def parse_reply(text: str) -> Reply:
     task_done = False
     goal = None
     drawings: list[DrawRequest] = []
+    notes: list[str] = []
     for match in _TAG.finditer(text):
         kind, body = match[1].upper(), match[2]
         if kind == "POINT":
@@ -93,9 +111,12 @@ def parse_reply(text: str) -> Reply:
             task_done = body.strip().casefold() == "done"
         elif kind == "GOAL":
             goal = body.strip() or goal
+        elif kind == "REMEMBER":
+            if body.strip():
+                notes.append(body.strip())
         else:
             drawing = _parse_drawing(ShapeKind(kind.lower()), body)
             if drawing:
                 drawings.append(drawing)
     cleaned = re.sub(r"[ \t]+(?=\n|$)", "", _TAG.sub("", text)).strip()
-    return Reply(cleaned, point, task_done, goal, tuple(drawings))
+    return Reply(cleaned, point, task_done, goal, tuple(drawings), tuple(notes))

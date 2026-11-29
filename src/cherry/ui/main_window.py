@@ -39,11 +39,13 @@ from cherry.providers.models import ProviderKind
 from cherry.providers.registry import ProviderRegistry
 from cherry.providers.transcription import transcribe_audio
 from cherry.runtime.companion import CompanionRuntime
+from cherry.runtime.memory import ConversationMemory
 from cherry.runtime.pipeline import ConsentRequest, TurnResult, TurnStatus
 from cherry.runtime.point_watch import PointState, PointWatcher
 from cherry.ui.add_provider_dialog import AddProviderDialog
 from cherry.ui.add_server_dialog import AddServerDialog
 from cherry.ui.cursor_palette import CursorPalette
+from cherry.ui.memory_dialog import MemoryDialog
 from cherry.ui.stop_button import StopButton
 from cherry.voice import VoiceRecorder
 
@@ -80,6 +82,7 @@ class CherryMainWindow(QMainWindow):
         self,
         registry: McpRegistry,
         provider_registry: ProviderRegistry | None = None,
+        memory: ConversationMemory | None = None,
     ) -> None:
         super().__init__()
         self.registry = registry
@@ -113,12 +116,14 @@ class CherryMainWindow(QMainWindow):
         self.point_watcher: PointWatcher | None = None
         self._include_screenshot = True
         self.desktop = WindowsDesktop(include_screenshot=lambda: self._include_screenshot)
+        self.memory = memory or ConversationMemory()
         self.runtime = CompanionRuntime(
             self.provider_registry,
             self.registry,
             self.desktop,
             consent=self._request_consent,
             progress=self.agent_signals.progress.emit,
+            memory=self.memory,
         )
         self.voice_recorder = VoiceRecorder(self)
         self.voice_recorder.recording_started.connect(self._voice_recording_started)
@@ -217,13 +222,19 @@ class CherryMainWindow(QMainWindow):
         test_cursor_button = QPushButton("Test cursor companion")
         test_cursor_button.clicked.connect(self._show_cursor_demo)
         new_task_button = QPushButton("New task")
-        new_task_button.setToolTip("Forget the current task and conversation.")
+        new_task_button.setToolTip(
+            "End the current task and conversation. Notes and past tasks are kept."
+        )
         new_task_button.clicked.connect(self._start_new_task)
+        memory_button = QPushButton("Memory")
+        memory_button.setToolTip("See or delete what CHERRY remembers.")
+        memory_button.clicked.connect(self._show_memory)
         inspect_button = QPushButton("Inspect available MCPs")
         inspect_button.clicked.connect(self._show_matching_servers)
         action_row.addWidget(self.run_button)
         action_row.addWidget(self.voice_button)
         action_row.addWidget(new_task_button)
+        action_row.addWidget(memory_button)
         action_row.addWidget(test_cursor_button)
         action_row.addWidget(inspect_button)
         action_row.addStretch()
@@ -434,6 +445,13 @@ class CherryMainWindow(QMainWindow):
             self.desktop.automation.activate_window(target.handle)
         except RuntimeError as error:
             self.status_label.setText(str(error))
+
+    def _show_memory(self) -> None:
+        if self.agent_running:
+            return
+        dialog = MemoryDialog(self.memory, self)
+        exclude_from_capture(int(dialog.winId()))
+        dialog.exec()
 
     def stop_cherry(self) -> None:
         """Stop the running turn, or dismiss the hint CHERRY is showing."""

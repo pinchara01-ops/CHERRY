@@ -23,16 +23,10 @@ from cherry.core.tools import (
 )
 from cherry.desktop.environment import DesktopEnvironment
 from cherry.runtime import desktop_tools
-from cherry.runtime.context import (
-    Exchange,
-    Memory,
-    TaskState,
-    TaskStatus,
-    system_prompt,
-    user_message,
-)
+from cherry.runtime.context import system_prompt, user_message
 from cherry.runtime.drawing import resolve_shapes
-from cherry.runtime.reply import PointRequest, parse_reply
+from cherry.runtime.memory import Exchange, Memory, TaskState, TaskStatus
+from cherry.runtime.reply import PointRequest, parse_reply, user_asked_to_remember
 
 MAXIMUM_STEPS = 12
 STOP_POLL_SECONDS = 0.1
@@ -190,10 +184,10 @@ class TurnPipeline:
             self.progress("Thinking...")
             turn = await session.start(
                 system_prompt(self.screen_permission),
-                user_message(task, observation, request),
+                user_message(task, observation, request, self.memory.recall()),
                 tools,
                 observation.image,
-                tuple((item.user, item.assistant) for item in self.memory.history()),
+                self.memory.history(),
             )
             while turn.tool_calls:
                 if steps >= self.maximum_steps:
@@ -404,6 +398,9 @@ class TurnPipeline:
         if unplaced:
             self.progress(f"Could not place {unplaced} drawing(s).")
         point = self._place_pointer(reply.point, observation)
+        saved = reply.notes if user_asked_to_remember(request) else ()
+        for note in saved:
+            self.memory.add_note(note)
         answer = reply.text or (point.label if point else "The model returned no text.")
         self._remember(
             request,
@@ -412,6 +409,9 @@ class TurnPipeline:
             point.label if point else None,
             [shape.label or shape.kind.value for shape in shapes],
         )
+        if saved:
+            # Shown to the user, so nothing is remembered behind their back.
+            answer = f"{answer}\n(Saved to memory: {'; '.join(saved)})"
         return TurnResult(
             answer,
             TurnStatus.ANSWERED,

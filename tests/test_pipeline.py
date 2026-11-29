@@ -14,7 +14,7 @@ from cherry.desktop.fake import FakeDesktop, fake_observation
 from cherry.integrations.catalog import build_tool_catalog
 from cherry.integrations.executor import McpToolExecutor
 from cherry.integrations.models import McpServerConfig, McpTransport
-from cherry.runtime.context import ConversationMemory, TaskStatus
+from cherry.runtime.memory import ConversationMemory, TaskStatus
 from cherry.runtime.pipeline import ToolSet, TurnPipeline, TurnStatus
 
 
@@ -246,7 +246,7 @@ def test_a_failed_turn_is_remembered() -> None:
         run(pipeline)
 
     assert memory.task.status is TaskStatus.PAUSED
-    assert "stopped by an error" in memory.history()[0].assistant
+    assert "stopped by an error" in memory.history()[0][1]
 
 
 def test_untrusted_connector_write_is_approved_per_call() -> None:

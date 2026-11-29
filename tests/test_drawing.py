@@ -10,8 +10,8 @@ from cherry.core.shapes import Shape, ShapeKind
 from cherry.core.tools import ModelTurn
 from cherry.desktop.annotations import AnnotationOverlay
 from cherry.desktop.fake import FakeDesktop, fake_observation
-from cherry.runtime.context import ConversationMemory
 from cherry.runtime.drawing import MAXIMUM_SHAPES, resolve_shapes
+from cherry.runtime.memory import ConversationMemory
 from cherry.runtime.pipeline import TurnPipeline
 from cherry.runtime.reply import parse_reply
 
@@ -79,9 +79,9 @@ def test_pipeline_returns_shapes_and_remembers_only_their_names() -> None:
 
     assert result.shapes[0].bounds == ELEMENT.bounds
     assert result.area and result.window_handle == 100
-    exchange = memory.history()[0]
-    assert "drew on: New button" in exchange.user
-    assert "[BOX" not in exchange.assistant
+    user, assistant = memory.history()[0]
+    assert "drew on: New button" in user
+    assert "[BOX" not in assistant
 
 
 def test_overlay_covers_the_window_and_clears() -> None:
