@@ -9,12 +9,18 @@ from math import dist
 
 from cherry.core.observation import Observation, Rect
 from cherry.desktop.automation import WindowsAutomation
-from cherry.desktop.capture import encode_for_model, grab_screen_region
+from cherry.desktop.capture import (
+    encode_for_model,
+    grab_screen_region,
+    hidden_from_own_capture,
+)
 from cherry.desktop.uia import read_elements
 from cherry.desktop.windows import ActiveWindow, get_active_window, list_visible_windows
 
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
 VIRTUAL_SCREEN_METRICS = (76, 77, 78, 79)
+GLIDE_STEPS = 24
+GLIDE_SECONDS = 0.35
 
 
 def window_bounds(window: ActiveWindow) -> Rect:
@@ -91,7 +97,9 @@ class WindowsDesktop:
         elements = read_elements(target.handle, bounds)
         image = image_size = None
         if self.include_screenshot():
-            encoded = encode_for_model(grab_screen_region(bounds))
+            with hidden_from_own_capture():
+                grabbed = grab_screen_region(bounds)
+            encoded = encode_for_model(grabbed)
             if encoded:
                 image, image_size = encoded
         return Observation(
@@ -128,6 +136,17 @@ class WindowsDesktop:
         self.track_foreground()
 
     def move_pointer(self, x: int, y: int) -> None:
+        """Glide there, so someone watching can follow where CHERRY is going."""
+
+        start_x, start_y = self.automation.cursor_position()
+        for step in range(1, GLIDE_STEPS):
+            share = step / GLIDE_STEPS
+            eased = share * share * (3 - 2 * share)
+            self.automation.move_cursor(
+                round(start_x + (x - start_x) * eased),
+                round(start_y + (y - start_y) * eased),
+            )
+            time.sleep(GLIDE_SECONDS / GLIDE_STEPS)
         self.automation.move_cursor(x, y)
 
     def click(self, x: int, y: int, button: str, count: int) -> None:
@@ -135,6 +154,7 @@ class WindowsDesktop:
             raise RuntimeError(
                 "Nothing was clicked: one of CHERRY's own windows covers that spot."
             )
+        self.move_pointer(x, y)
         self.automation.click(button, count, x, y)
 
     def type_text(self, text: str) -> None:

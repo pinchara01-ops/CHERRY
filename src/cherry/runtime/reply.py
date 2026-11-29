@@ -3,7 +3,9 @@
 import re
 from dataclasses import dataclass
 
-_TAG = re.compile(r"\[(POINT|TASK|GOAL):([^\[\]]*)\]", re.IGNORECASE)
+from cherry.core.shapes import ShapeKind
+
+_TAG = re.compile(r"\[(POINT|TASK|GOAL|BOX|CIRCLE|ARROW):([^\[\]]*)\]", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,11 +17,54 @@ class PointRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class DrawRequest:
+    """Targets are element ids or screenshot-pixel tuples."""
+
+    kind: ShapeKind
+    targets: tuple[str | tuple[int, ...], ...]
+    label: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Reply:
     text: str
     point: PointRequest | None = None
     task_done: bool = False
     goal: str | None = None
+    drawings: tuple[DrawRequest, ...] = ()
+
+
+def _parse_drawing(kind: ShapeKind, body: str) -> DrawRequest | None:
+    where, _, label = body.partition(":")
+    parts = [part.strip().lower() for part in where.split(",") if part.strip()]
+    elements = [part for part in parts if re.fullmatch(r"e\d+", part)]
+    numbers = [int(part) for part in parts if part.isdigit()]
+    if len(elements) + len(numbers) != len(parts):
+        return None
+    targets: tuple[str | tuple[int, ...], ...]
+    if kind is ShapeKind.ARROW:
+        # Two ends, each an element id or an x,y pair, in the order written.
+        ends: list[str | tuple[int, ...]] = []
+        index = 0
+        while index < len(parts):
+            if parts[index] in elements:
+                ends.append(parts[index])
+                index += 1
+            elif index + 1 < len(parts) and parts[index + 1].isdigit():
+                ends.append((int(parts[index]), int(parts[index + 1])))
+                index += 2
+            else:
+                return None
+        if len(ends) != 2:
+            return None
+        targets = tuple(ends)
+    elif len(elements) == 1 and not numbers:
+        targets = (elements[0],)
+    elif not elements and len(numbers) == (4 if kind is ShapeKind.BOX else 3):
+        targets = (tuple(numbers),)
+    else:
+        return None
+    return DrawRequest(kind, targets, label.strip())
 
 
 def _parse_point(body: str) -> PointRequest | None:
@@ -39,13 +84,18 @@ def parse_reply(text: str) -> Reply:
     point = None
     task_done = False
     goal = None
+    drawings: list[DrawRequest] = []
     for match in _TAG.finditer(text):
         kind, body = match[1].upper(), match[2]
         if kind == "POINT":
             point = _parse_point(body) or point
         elif kind == "TASK":
             task_done = body.strip().casefold() == "done"
-        else:
+        elif kind == "GOAL":
             goal = body.strip() or goal
+        else:
+            drawing = _parse_drawing(ShapeKind(kind.lower()), body)
+            if drawing:
+                drawings.append(drawing)
     cleaned = re.sub(r"[ \t]+(?=\n|$)", "", _TAG.sub("", text)).strip()
-    return Reply(cleaned, point, task_done, goal)
+    return Reply(cleaned, point, task_done, goal, tuple(drawings))

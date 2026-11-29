@@ -27,6 +27,9 @@ The one setting is **CHERRY may act on screen: Ask first / Never**.
 ## Features
 
 - Cursor palette summoned with `Ctrl+Alt+Space`
+- On-screen highlights, circles and arrows: ask CHERRY to highlight something or give a tour
+- **Show CHERRY in recordings** for demos; the model's screenshot still leaves CHERRY out
+- The pointer glides to its target so viewers can follow it
 - Pointing aimed with UI Automation control bounds, falling back to screenshot pixels for
   applications that draw their own interface
 - A fresh screenshot after every action for OpenAI, Anthropic and Ollama

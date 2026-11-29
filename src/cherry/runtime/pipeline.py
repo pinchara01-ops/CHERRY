@@ -11,8 +11,9 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from cherry.core.models import PolicyDecision, ScreenPermission, ToolRisk
-from cherry.core.observation import Observation
+from cherry.core.observation import Observation, Rect
 from cherry.core.policy import ToolPolicyContext, evaluate_tool_policy
+from cherry.core.shapes import Shape
 from cherry.core.tools import (
     ModelTurn,
     ToolCall,
@@ -30,6 +31,7 @@ from cherry.runtime.context import (
     system_prompt,
     user_message,
 )
+from cherry.runtime.drawing import resolve_shapes
 from cherry.runtime.reply import PointRequest, parse_reply
 
 MAXIMUM_STEPS = 12
@@ -110,6 +112,10 @@ class TurnResult:
     steps: int = 0
     task_done: bool = False
     warnings: tuple[str, ...] = ()
+    shapes: tuple[Shape, ...] = ()
+    area: Rect | None = None
+    """The observed window the shapes were drawn against."""
+    window_handle: int | None = None
 
 
 ToolProvider = Callable[[str], Awaitable[ToolSet]]
@@ -394,9 +400,18 @@ class TurnPipeline:
             self.memory.set_goal(reply.goal)
         if reply.task_done and self.memory.task:
             self.memory.task.status = TaskStatus.DONE
+        shapes, unplaced = resolve_shapes(observation, reply.drawings)
+        if unplaced:
+            self.progress(f"Could not place {unplaced} drawing(s).")
         point = self._place_pointer(reply.point, observation)
         answer = reply.text or (point.label if point else "The model returned no text.")
-        self._remember(request, answer, records, point.label if point else None)
+        self._remember(
+            request,
+            answer,
+            records,
+            point.label if point else None,
+            [shape.label or shape.kind.value for shape in shapes],
+        )
         return TurnResult(
             answer,
             TurnStatus.ANSWERED,
@@ -405,6 +420,9 @@ class TurnPipeline:
             steps,
             reply.task_done,
             warnings,
+            shapes,
+            observation.bounds if shapes else None,
+            observation.window_handle,
         )
 
     def _place_pointer(
@@ -444,6 +462,7 @@ class TurnPipeline:
         answer: str,
         records: list[ToolExecutionRecord],
         pointed_at: str | None,
+        drew: list[str] | None = None,
     ) -> None:
         notes = []
         done = [record.name for record in records if not record.blocked]
@@ -451,6 +470,8 @@ class TurnPipeline:
             notes.append(f"tools used: {', '.join(done)}")
         if pointed_at:
             notes.append(f"pointed at: {pointed_at}")
+        if drew:
+            notes.append(f"drew on: {', '.join(drew)}")
         # The note sits on the user's side: models copy whatever past replies contain.
         note = f"\n[What CHERRY did then: {'; '.join(notes)}]" if notes else ""
         self.memory.remember(Exchange(f"{request}{note}", answer))

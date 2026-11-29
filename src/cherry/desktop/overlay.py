@@ -5,6 +5,7 @@ from PySide6.QtWidgets import QWidget
 from cherry.desktop.capture import exclude_from_capture
 
 MAXIMUM_LABEL = 420
+MAXIMUM_CAPTION = 700
 
 
 def to_logical(x: int, y: int) -> QPoint:
@@ -46,19 +47,33 @@ class CursorCompanionOverlay(QWidget):
         self._animation.setDuration(420)
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
 
-    def point_to(self, point: QPoint, label: str) -> None:
-        if len(label) > MAXIMUM_LABEL:
-            label = label[: MAXIMUM_LABEL - 3].rstrip() + "..."
+    def _fit(self, label: str, maximum_text: int, text_width: int) -> None:
+        if len(label) > maximum_text:
+            label = label[: maximum_text - 3].rstrip() + "..."
         self._label = label
         text_bounds = QFontMetrics(self._font).boundingRect(
-            QRect(0, 0, 336, 1000),
+            QRect(0, 0, text_width, 1000),
             int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
             label,
         )
         self.setFixedSize(
-            min(380, max(180, text_bounds.width() + 28)),
+            min(text_width + 44, max(180, text_bounds.width() + 28)),
             max(58, text_bounds.height() + 24),
         )
+
+    def caption(self, bottom_centre: QPoint, text: str) -> None:
+        """A wide caption out of the way of whatever is being drawn on."""
+
+        self._fit(text, MAXIMUM_CAPTION, 620)
+        self._animation.stop()
+        self.move(bottom_centre.x() - self.width() // 2, bottom_centre.y() - self.height())
+        self.show()
+        exclude_from_capture(int(self.winId()))
+        self.raise_()
+        self.update()
+
+    def point_to(self, point: QPoint, label: str) -> None:
+        self._fit(label, MAXIMUM_LABEL, 336)
         target = point + QPoint(18, 18)
         screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
         if screen:

@@ -1,6 +1,10 @@
 """Screen capture that works from any thread, including GPU-rendered applications."""
 
 import ctypes
+import os
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from ctypes import wintypes
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
@@ -10,7 +14,9 @@ from cherry.core.observation import Rect
 
 SRCCOPY = 0x00CC0020
 CAPTUREBLT = 0x40000000
+WDA_NONE = 0x0
 WDA_EXCLUDEFROMCAPTURE = 0x11
+COMPOSITOR_SECONDS = 0.08
 MAXIMUM_EDGE = 1568
 MAXIMUM_PIXELS = 1_150_000
 
@@ -177,11 +183,61 @@ def encode_for_model(image: QImage) -> tuple[str, tuple[int, int]] | None:
     return f"data:image/png;base64,{data}", (width, height)
 
 
-def exclude_from_capture(window_id: int) -> bool:
-    """Keep CHERRY's own windows out of what the model sees."""
+_visible_in_recordings = False
 
+
+def _set_affinity(window_id: int, affinity: int) -> bool:
     if not hasattr(ctypes, "WinDLL"):
         return False
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
-    return bool(user32.SetWindowDisplayAffinity(window_id, WDA_EXCLUDEFROMCAPTURE))
+    return bool(user32.SetWindowDisplayAffinity(window_id, affinity))
+
+
+def _own_windows() -> list[int]:
+    if not hasattr(ctypes, "WinDLL"):
+        return []
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    found: list[int] = []
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def collect(handle: int, _parameter: int) -> bool:
+        process_id = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(wintypes.HWND(handle), ctypes.byref(process_id))
+        if process_id.value == os.getpid() and user32.IsWindowVisible(wintypes.HWND(handle)):
+            found.append(int(handle))
+        return True
+
+    user32.EnumWindows(callback_type(collect), 0)
+    return found
+
+
+def exclude_from_capture(window_id: int) -> bool:
+    """Hide a CHERRY window from screen capture, unless the user wants it recorded."""
+
+    return _set_affinity(window_id, WDA_NONE if _visible_in_recordings else WDA_EXCLUDEFROMCAPTURE)
+
+
+def set_visible_in_recordings(visible: bool) -> None:
+    global _visible_in_recordings
+    _visible_in_recordings = visible
+    for window_id in _own_windows():
+        exclude_from_capture(window_id)
+
+
+@contextmanager
+def hidden_from_own_capture() -> Iterator[None]:
+    """Keep CHERRY out of the model's screenshot even while recordings can see it."""
+
+    if not _visible_in_recordings:
+        yield
+        return
+    windows = _own_windows()
+    for window_id in windows:
+        _set_affinity(window_id, WDA_EXCLUDEFROMCAPTURE)
+    time.sleep(COMPOSITOR_SECONDS)
+    try:
+        yield
+    finally:
+        for window_id in windows:
+            exclude_from_capture(window_id)

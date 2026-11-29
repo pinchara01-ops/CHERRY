@@ -2,10 +2,11 @@ import asyncio
 import json
 import os
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -26,7 +27,8 @@ from PySide6.QtWidgets import (
 )
 
 from cherry.core.models import ScreenPermission
-from cherry.desktop.capture import exclude_from_capture
+from cherry.desktop.annotations import AnnotationOverlay
+from cherry.desktop.capture import exclude_from_capture, set_visible_in_recordings
 from cherry.desktop.overlay import CursorCompanionOverlay, to_logical
 from cherry.desktop.windows import ActiveWindow, get_active_window
 from cherry.desktop.windows_environment import WindowsDesktop
@@ -46,6 +48,7 @@ from cherry.ui.stop_button import StopButton
 from cherry.voice import VoiceRecorder
 
 CONSENT_TIMEOUT_SECONDS = 120
+DRAWING_SECONDS = 25
 
 
 class ProbeSignals(QObject):
@@ -83,6 +86,10 @@ class CherryMainWindow(QMainWindow):
         self.provider_registry = provider_registry or ProviderRegistry()
         self._updating_provider_selection = False
         self.overlay = CursorCompanionOverlay()
+        self.annotations = AnnotationOverlay()
+        self.drawing: TurnResult | None = None
+        self._drawing_window: ActiveWindow | None = None
+        self._drawing_deadline = 0.0
         self.cursor_palette = CursorPalette()
         self.cursor_palette.submitted.connect(self._receive_cursor_prompt)
         self.active_window: ActiveWindow | None = None
@@ -185,6 +192,12 @@ class CherryMainWindow(QMainWindow):
             "The active-window image is sent to the selected model provider."
         )
         mode_row.addWidget(self.screenshot_input)
+        self.recording_input = QCheckBox("Show CHERRY in recordings")
+        self.recording_input.setToolTip(
+            "Let screen recorders and screenshots see CHERRY. The model never does."
+        )
+        self.recording_input.toggled.connect(set_visible_in_recordings)
+        mode_row.addWidget(self.recording_input)
         mode_row.addStretch()
 
         self.prompt_input = QTextEdit()
@@ -537,7 +550,56 @@ class CherryMainWindow(QMainWindow):
         pending.approved = dialog.exec() == QMessageBox.StandardButton.Yes
         pending.completed.set()
 
+    def _show_drawing(self, result: TurnResult) -> None:
+        self.drawing = result
+        self._drawing_window = get_active_window()
+        self._drawing_deadline = time.monotonic() + DRAWING_SECONDS
+        self.desktop.automation.left_button_pressed()  # forget earlier clicks
+        self.annotations.draw(result.shapes, result.area)
+        self.stop_button.summon()
+
+    def _show_caption(self, text: str) -> None:
+        """Sit just above the Stop button, away from the drawings."""
+
+        button = self.stop_button.geometry()
+        self.overlay.caption(QPoint(button.center().x(), button.top() - 12), text)
+
+    def _poll_drawing(self) -> None:
+        """Drawings belong to one window as it looked; drop them once that changes."""
+
+        if not self.drawing or self.agent_running:
+            return
+        automation = self.desktop.automation
+        active = get_active_window()
+        if not active or active.handle != self.drawing.window_handle:
+            self.annotations.hide()
+        elif active != self._drawing_window and self._drawing_window:
+            if active.handle == self._drawing_window.handle:
+                self._clear_drawing()  # moved, resized or retitled
+                return
+            self._drawing_window = active
+        elif not self.annotations.isVisible():
+            self.annotations.show()
+        expired = time.monotonic() > self._drawing_deadline
+        if automation.escape_pressed():
+            self._clear_pointer()  # Esc dismisses everything CHERRY is showing
+            return
+        if expired:
+            self._clear_drawing()
+            return
+        # With a pointer waiting, its watcher owns the click.
+        if not self.point_watcher and automation.left_button_pressed():
+            self._clear_drawing()
+
+    def _clear_drawing(self) -> None:
+        self.drawing = None
+        self.annotations.clear()
+        if not self.agent_running and not self.point_watcher:
+            self.stop_button.hide()
+            self.overlay.hide()
+
     def _poll_pointed_control(self) -> None:
+        self._poll_drawing()
         watcher = self.point_watcher
         if not watcher or self.agent_running:
             return
@@ -573,6 +635,8 @@ class CherryMainWindow(QMainWindow):
 
     def _clear_pointer(self) -> None:
         self.point_watcher = None
+        self.drawing = None
+        self.annotations.clear()
         self.overlay.hide()
         if not self.agent_running:
             self.stop_button.hide()
@@ -611,10 +675,16 @@ class CherryMainWindow(QMainWindow):
             }[result.status]
         )
         point = result.point
+        drawn = bool(result.shapes and result.area)
+        if drawn:
+            self._show_drawing(result)
         if point:
-            self.overlay.point_to(
-                to_logical(point.x, point.y), f"{point.label}\n{result.text}"
-            )
+            if drawn:
+                self._show_caption(result.text)
+            else:
+                self.overlay.point_to(
+                    to_logical(point.x, point.y), f"{point.label}\n{result.text}"
+                )
             if result.task_done:
                 # Nothing is left to do, so a click must not start another turn.
                 QTimer.singleShot(12_000, self._dismiss_message)
@@ -624,6 +694,9 @@ class CherryMainWindow(QMainWindow):
             )
             # Stays up while CHERRY is still waiting for the user's click.
             self.stop_button.summon()
+            return
+        if drawn:
+            self._show_caption(result.text)
             return
         if self._requested_from_window:
             self.overlay.hide()
