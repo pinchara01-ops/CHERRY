@@ -342,7 +342,14 @@ class CherryMainWindow(QMainWindow):
         if not screen:
             return
         center = screen.availableGeometry().center()
-        self.overlay.point_to(center, "CHERRY points like this")
+        # The real pointer takes physical pixels; Qt positions are scaled.
+        origin = screen.geometry().topLeft()
+        ratio = screen.devicePixelRatio()
+        self.desktop.automation.move_cursor(
+            origin.x() + round((center.x() - origin.x()) * ratio),
+            origin.y() + round((center.y() - origin.y()) * ratio),
+        )
+        self.overlay.point_to(center, "CHERRY moved your real pointer here")
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)

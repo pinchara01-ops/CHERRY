@@ -121,9 +121,9 @@ def test_follow_up_keeps_the_goal_and_history_without_coordinates() -> None:
     assert desktop.actions[0] == ("move", 230, 120)
     assert "CURRENT TASK (active): How do I make a folder?" in model.prompts[1]
     remembered_user, remembered_answer = model.histories[1][0]
-    assert remembered_user == "How do I make a folder?"
-    assert "pointed at: New button" in remembered_answer
-    assert "[POINT" not in remembered_answer and "230" not in remembered_answer
+    assert remembered_user.startswith("How do I make a folder?")
+    assert "pointed at: New button" in remembered_user
+    assert remembered_answer == "Press New."
 
 
 def test_a_finished_task_lets_the_next_request_set_a_new_goal() -> None:

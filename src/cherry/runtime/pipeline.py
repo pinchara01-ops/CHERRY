@@ -412,5 +412,6 @@ class TurnPipeline:
             notes.append(f"tools used: {', '.join(done)}")
         if pointed_at:
             notes.append(f"pointed at: {pointed_at}")
-        suffix = f"\n({'; '.join(notes)})" if notes else ""
-        self.memory.remember(Exchange(request, f"{answer}{suffix}"))
+        # The note sits on the user's side: models copy whatever past replies contain.
+        note = f"\n[What CHERRY did then: {'; '.join(notes)}]" if notes else ""
+        self.memory.remember(Exchange(f"{request}{note}", answer))

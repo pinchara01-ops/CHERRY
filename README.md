@@ -1,40 +1,47 @@
 # CHERRY
 
-CHERRY is a Windows-first cursor-side AI companion. It understands the active application, explains unfamiliar interfaces, points to relevant controls, and performs approved actions through Model Context Protocol (MCP) servers.
+CHERRY is a Windows-first cursor-side AI companion. It looks at the application you are
+working in, explains unfamiliar interfaces, points at the control to use next, performs
+approved actions, and calls Model Context Protocol (MCP) servers.
 
-The product has four interaction modes:
+## One loop, one memory
 
-- **Auto** chooses the least-powerful mode required by each request while preserving approvals.
+Every request, whether typed, spoken, sent from the palette or triggered by clicking what
+CHERRY pointed at, runs the same turn:
 
-- **Explain** reads context and answers without changing application state.
-- **Guide** moves your existing Windows pointer and adds a nearby guidance label without clicking.
-- **Act** dispatches allowed MCP or desktop actions through CHERRY's approval policy.
+```text
+observe    screenshot + window + Windows UI Automation controls
+context    recent exchanges + task state (goal, last action, expected result)
+model      one call: text, a pointer, screen actions or MCP tool calls
+respond    show the text, move the pointer
+act        consent -> ONE action -> observe again, in the same conversation
+remember   save the exchange without coordinates, update the task
+```
 
-## MVP flow
+There are no separate modes. An answer is a turn with no action, guidance is a turn that
+points, and doing it for you is a turn that loops. The task goal survives window switches,
+pauses and follow-ups such as "next" or "continue". **New task** clears it.
 
-CHERRY now runs the full local host loop:
+The one setting is **CHERRY may act on screen: Ask first / Never**.
 
-- Windows active-application detection
-- Active-window screenshot context for vision-capable models, including a foreground fallback for GPU-rendered apps
-- Clicky-inspired cursor palette summoned with `Ctrl+Alt+Space`
-- Auto, Explain, Guide, and policy-gated Act modes
-- Native Windows pointing, clicking, typing, and shortcut tools
+## Features
+
+- Cursor palette summoned with `Ctrl+Alt+Space`
+- Pointing aimed with UI Automation control bounds, falling back to screenshot pixels for
+  applications that draw their own interface
+- A fresh screenshot after every action for OpenAI, Anthropic and Ollama
+- Native Windows clicking, typing, shortcuts and window switching
+- CHERRY's own windows are excluded from the screenshots it sends
 - Cloud-model onboarding with API keys stored in Windows Credential Manager
-- Active model selection synchronized across Companion and Models, and saved between launches
-- Local Ollama onboarding without an API key
-- OpenAI Responses, Anthropic Messages, and Ollama Chat tool-call loops
 - Push-to-talk recording and OpenAI transcription
-- Local stdio and remote Streamable HTTP MCP servers
+- Local stdio and remote Streamable HTTP MCP servers, matched per application
 - Secure bearer-token storage for remote MCP servers
-- Live connector/model testing, tool discovery, tool calls, and result verification
-- Per-server application matching and enable/disable controls
-- Explicit approval for untrusted writes and destructive/external actions
 
 ## Development setup
 
 Requirements:
 
-- Windows 10 or 11
+- Windows 10 (2004 or later) or Windows 11
 - Python 3.11+
 
 ```powershell
@@ -45,8 +52,7 @@ py -3.11 -m venv .venv
 
 On first run, open **Models**, connect OpenAI/Anthropic or local Ollama, and test
 the connection. Add optional app-specific servers in **MCP Hub**. Return to
-**Companion**, choose a mode, and run a request—or press `Ctrl+Alt+Space` from
-another application.
+**Companion** and run a request, or press `Ctrl+Alt+Space` from another application.
 
 Run tests:
 
@@ -64,52 +70,43 @@ Build the Windows application:
 The executable directory is written to `dist\CHERRY`. GitHub Actions also
 publishes a `CHERRY-windows` artifact for every push to `main`.
 
-## Architecture
-
-```text
-Voice, text, and shortcuts
-            |
-      CHERRY desktop host
-            |
-  mode + policy + approvals
-            |
-       capability router
-      /        |         \
- Desktop MCP  App MCPs  Browser/File MCPs
-```
-
-CHERRY prefers structured app MCP tools and falls back to its controlled native
-Windows tools. Credentials are never stored in registry JSON; provider and
-connector secrets belong in Windows Credential Manager. The active-window
-screenshot is sent only when **Include window screenshot** is checked.
-
 ## Repository layout
 
 ```text
 src/cherry/
-  app.py                 Qt application and tray lifecycle
-  core/                  modes, policy, and shared models
-  desktop/               Windows state and cursor overlay
-  integrations/          MCP configuration and registry
-  providers/             model adapters and secure onboarding
-  ui/                    companion window and MCP Hub
-tests/                    unit, protocol, and end-to-end loop tests
+  app.py          Qt application and tray lifecycle
+  core/           observation, tool and policy models
+  runtime/        Turn Pipeline, memory, screen tools, pointing
+  desktop/        desktop environment (Windows and fake), capture, UIA, input, overlay
+  integrations/   MCP configuration, registry, client
+  providers/      model adapters and secure onboarding
+  ui/             companion window, palette, MCP Hub
+tests/            unit, protocol and loop tests
 ```
 
-## Safety defaults
+Extension points: `desktop/environment.py` (another desktop backend or richer actions),
+`runtime/context.py` `Memory` (cross-day memory), `ModelSession` (model routing) and the
+`TurnPipeline` constructor (background agents).
 
-- Read-only tools may run in all modes.
-- Write tools require Act mode.
-- External communication and destructive actions require an explicit approval record.
-- Arbitrary code execution starts disabled.
-- Custom local MCP servers are unverified and run with the user's operating-system permissions.
+## Safety
 
-## MVP boundaries
+- Reading the screen and read-only tools are always allowed.
+- Screen actions need your consent once per task, one action at a time. Consent lasts until
+  the task is finished, the goal changes or you take over.
+- Pressing `Esc` or moving the mouse while CHERRY is driving pauses it.
+- Input is refused if the active window changed since CHERRY last looked.
+- Untrusted MCP writes, and external or destructive calls, are approved one by one.
+- MCP servers describe their own tools as read-only or destructive; CHERRY relies on those
+  hints, so only add servers you trust to describe themselves honestly.
+- Arbitrary code execution is disabled.
+- Custom local MCP servers run with your user account's permissions.
+- The screenshot of the target window is sent to your model provider only while
+  **Include window screenshot** is checked. Control names are sent either way.
 
-- Push-to-talk transcription currently requires an OpenAI provider; typed
-  requests work with every provider.
-- OAuth browser handshakes are not yet automatic. Remote MCP bearer tokens are
-  supported and stored securely.
-- Desktop coordinate actions depend on the current screenshot and window staying
-  in the same position during the run.
+## Current limits
 
+- Push-to-talk transcription needs an OpenAI provider; typed requests work with every
+  provider.
+- OAuth browser handshakes are not automatic. Remote MCP bearer tokens are supported.
+- Consent covers a whole task, including any destructive click inside it.
+- Memory holds the last 10 exchanges and is lost when CHERRY closes.
