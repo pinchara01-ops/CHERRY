@@ -2,11 +2,15 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx2
 
 from cherry.core.tools import ModelTurn, ToolCall, ToolCallResult, ToolDefinition
 from cherry.providers.models import ModelProviderConfig, ProviderKind
+
+FALLBACK_MODELS = {"claude-opus-5-5"}
+History = Sequence[tuple[str, str]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +18,46 @@ class ProviderProbeResult:
     provider_id: str
     connected: bool
     detail: str
+
+
+def _history_messages(history: History) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = []
+    for user_text, assistant_text in history:
+        messages.append({"role": "user", "content": user_text})
+        messages.append({"role": "assistant", "content": assistant_text})
+    return messages
+
+
+def _openai_content(text: str, screen_image: str | None) -> str | list[dict[str, Any]]:
+    if not screen_image:
+        return text
+    return [
+        {"type": "input_text", "text": text},
+        {"type": "input_image", "image_url": screen_image, "detail": "high"},
+    ]
+
+
+def _anthropic_content(text: str, screen_image: str | None) -> list[dict[str, Any]]:
+    content: list[dict[str, Any]] = []
+    if screen_image:
+        header, encoded_image = screen_image.split(",", 1)
+        media_type = header.removeprefix("data:").split(";")[0]
+        content.append(
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": media_type, "data": encoded_image},
+            }
+        )
+    if text:
+        content.append({"type": "text", "text": text})
+    return content
+
+
+def _ollama_message(text: str, screen_image: str | None) -> dict[str, Any]:
+    message: dict[str, Any] = {"role": "user", "content": text}
+    if screen_image:
+        message["images"] = [screen_image.split(",", 1)[1]]
+    return message
 
 
 def _openai_tools(tools: Sequence[ToolDefinition]) -> list[dict[str, Any]]:
@@ -73,7 +117,7 @@ class HttpModelSession:
     ) -> dict[str, Any]:
         async with httpx2.AsyncClient(
             transport=self.transport,
-            timeout=90,
+            timeout=180,
             headers=headers,
         ) as client:
             response = await client.post(url, json=payload)
@@ -98,24 +142,23 @@ class OpenAIModelSession(HttpModelSession):
         user_prompt: str,
         tools: Sequence[ToolDefinition],
         screen_image: str | None = None,
+        history: History = (),
     ) -> ModelTurn:
         if not self.api_key:
             raise ValueError("OpenAI API key is missing")
         self.system_prompt = system_prompt
-        if screen_image:
-            content: str | list[dict[str, Any]] = [
-                {"type": "input_text", "text": user_prompt},
-                {"type": "input_image", "image_url": screen_image, "detail": "low"},
-            ]
-        else:
-            content = user_prompt
-        self.input_items = [{"role": "user", "content": content}]
+        self.input_items = [
+            *_history_messages(history),
+            {"role": "user", "content": _openai_content(user_prompt, screen_image)},
+        ]
         return await self._next(tools)
 
     async def continue_with_results(
         self,
         results: Sequence[ToolCallResult],
         tools: Sequence[ToolDefinition],
+        follow_up: str = "",
+        screen_image: str | None = None,
     ) -> ModelTurn:
         self.input_items.extend(
             {
@@ -125,6 +168,10 @@ class OpenAIModelSession(HttpModelSession):
             }
             for result in results
         )
+        if follow_up or screen_image:
+            self.input_items.append(
+                {"role": "user", "content": _openai_content(follow_up, screen_image)}
+            )
         return await self._next(tools)
 
     async def _next(self, tools: Sequence[ToolDefinition]) -> ModelTurn:
@@ -176,65 +223,63 @@ class AnthropicModelSession(HttpModelSession):
         user_prompt: str,
         tools: Sequence[ToolDefinition],
         screen_image: str | None = None,
+        history: History = (),
     ) -> ModelTurn:
         if not self.api_key:
             raise ValueError("Anthropic API key is missing")
         self.system_prompt = system_prompt
-        if screen_image:
-            _, encoded_image = screen_image.split(",", 1)
-            content: str | list[dict[str, Any]] = [
-                {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "image/png",
-                        "data": encoded_image,
-                    },
-                },
-                {"type": "text", "text": user_prompt},
-            ]
-        else:
-            content = user_prompt
-        self.messages = [{"role": "user", "content": content}]
+        self.messages = [
+            *_history_messages(history),
+            {"role": "user", "content": _anthropic_content(user_prompt, screen_image)},
+        ]
         return await self._next(tools)
 
     async def continue_with_results(
         self,
         results: Sequence[ToolCallResult],
         tools: Sequence[ToolDefinition],
+        follow_up: str = "",
+        screen_image: str | None = None,
     ) -> ModelTurn:
-        self.messages.append(
+        content: list[dict[str, Any]] = [
             {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": result.call_id,
-                        "content": result.output,
-                        "is_error": result.is_error,
-                    }
-                    for result in results
-                ],
+                "type": "tool_result",
+                "tool_use_id": result.call_id,
+                "content": result.output,
+                "is_error": result.is_error,
             }
-        )
+            for result in results
+        ]
+        # Tool results must come first; the fresh observation follows them.
+        content.extend(_anthropic_content(follow_up, screen_image))
+        self.messages.append({"role": "user", "content": content})
         return await self._next(tools)
 
     async def _next(self, tools: Sequence[ToolDefinition]) -> ModelTurn:
         base_url = (self.config.base_url or "https://api.anthropic.com").rstrip("/")
-        data = await self._post(
-            f"{base_url}/v1/messages",
-            {
-                "model": self.config.model,
-                "max_tokens": 2048,
-                "system": self.system_prompt,
-                "messages": self.messages,
-                "tools": _anthropic_tools(tools),
-            },
-            {
-                "x-api-key": self.api_key or "",
-                "anthropic-version": "2023-06-01",
-            },
-        )
+        payload: dict[str, Any] = {
+            "model": self.config.model,
+            "max_tokens": 8000,
+            "system": self.system_prompt,
+            "messages": self.messages,
+            "tools": _anthropic_tools(tools),
+            # Each step resends the screenshots so far, so cache the shared prefix.
+            "cache_control": {"type": "ephemeral"},
+        }
+        headers = {
+            "x-api-key": self.api_key or "",
+            "anthropic-version": "2023-06-01",
+        }
+        first_party = urlparse(base_url).hostname == "api.anthropic.com"
+        if first_party and self.config.model in FALLBACK_MODELS:
+            payload["fallbacks"] = "default"
+            headers["anthropic-beta"] = "server-side-fallback-2026-07-01"
+        data = await self._post(f"{base_url}/v1/messages", payload, headers)
+        stop_reason = data.get("stop_reason")
+        if stop_reason == "refusal":
+            raise RuntimeError("The model declined this request.")
+        if stop_reason == "max_tokens":
+            raise RuntimeError("The model's reply was cut off before it finished.")
         content = data.get("content", [])
         self.messages.append({"role": "assistant", "content": content})
         text = "\n".join(
@@ -264,15 +309,13 @@ class OllamaModelSession(HttpModelSession):
         user_prompt: str,
         tools: Sequence[ToolDefinition],
         screen_image: str | None = None,
+        history: History = (),
     ) -> ModelTurn:
         self.system_prompt = system_prompt
-        user_message: dict[str, Any] = {"role": "user", "content": user_prompt}
-        if screen_image:
-            _, encoded_image = screen_image.split(",", 1)
-            user_message["images"] = [encoded_image]
         self.messages = [
             {"role": "system", "content": system_prompt},
-            user_message,
+            *_history_messages(history),
+            _ollama_message(user_prompt, screen_image),
         ]
         return await self._next(tools)
 
@@ -280,6 +323,8 @@ class OllamaModelSession(HttpModelSession):
         self,
         results: Sequence[ToolCallResult],
         tools: Sequence[ToolDefinition],
+        follow_up: str = "",
+        screen_image: str | None = None,
     ) -> ModelTurn:
         self.messages.extend(
             {
@@ -289,6 +334,8 @@ class OllamaModelSession(HttpModelSession):
             }
             for result in results
         )
+        if follow_up or screen_image:
+            self.messages.append(_ollama_message(follow_up, screen_image))
         return await self._next(tools)
 
     async def _next(self, tools: Sequence[ToolDefinition]) -> ModelTurn:

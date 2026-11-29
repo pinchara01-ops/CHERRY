@@ -2,15 +2,13 @@ import asyncio
 import json
 import os
 import threading
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QGuiApplication, QPalette
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QCursor, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QApplication,
     QCheckBox,
     QComboBox,
     QHBoxLayout,
@@ -27,25 +25,26 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from cherry.core.agent import AgentRunner
-from cherry.core.models import InteractionMode
-from cherry.core.tools import AgentResult, ToolDefinition
-from cherry.desktop.automation import DesktopToolExecutor, WindowsAutomation
-from cherry.desktop.capture import image_has_visual_detail
-from cherry.desktop.overlay import CursorCompanionOverlay
+from cherry.core.models import ScreenPermission
+from cherry.desktop.capture import exclude_from_capture
+from cherry.desktop.overlay import CursorCompanionOverlay, to_logical
 from cherry.desktop.windows import ActiveWindow, get_active_window
-from cherry.integrations.catalog import build_tool_catalog
+from cherry.desktop.windows_environment import WindowsDesktop
 from cherry.integrations.client import McpProbeResult, probe_server_safely
-from cherry.integrations.executor import CompositeToolExecutor
 from cherry.integrations.registry import McpRegistry
-from cherry.providers.client import ProviderProbeResult, create_model_session, probe_provider
+from cherry.providers.client import ProviderProbeResult, probe_provider
 from cherry.providers.models import ProviderKind
 from cherry.providers.registry import ProviderRegistry
 from cherry.providers.transcription import transcribe_audio
+from cherry.runtime.companion import CompanionRuntime
+from cherry.runtime.pipeline import ConsentRequest, TurnResult, TurnStatus
+from cherry.runtime.point_watch import PointState, PointWatcher
 from cherry.ui.add_provider_dialog import AddProviderDialog
 from cherry.ui.add_server_dialog import AddServerDialog
 from cherry.ui.cursor_palette import CursorPalette
 from cherry.voice import VoiceRecorder
+
+CONSENT_TIMEOUT_SECONDS = 120
 
 
 class ProbeSignals(QObject):
@@ -60,24 +59,16 @@ class AgentSignals(QObject):
     progress = Signal(str)
     finished = Signal(object)
     failed = Signal(str)
-    approval_requested = Signal(object)
-    guide_requested = Signal(int, int, str)
+    consent_requested = Signal(object)
     transcription_finished = Signal(str)
     transcription_failed = Signal(str)
 
 
 @dataclass(slots=True)
-class ApprovalRequest:
-    tool: ToolDefinition
-    arguments: dict
+class PendingConsent:
+    request: ConsentRequest
     completed: threading.Event
     approved: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class AgentRunOutcome:
-    result: AgentResult
-    warnings: tuple[str, ...]
 
 
 class CherryMainWindow(QMainWindow):
@@ -103,11 +94,21 @@ class CherryMainWindow(QMainWindow):
         self.agent_signals = AgentSignals(self)
         self.agent_signals.finished.connect(self._agent_finished)
         self.agent_signals.failed.connect(self._agent_failed)
-        self.agent_signals.approval_requested.connect(self._handle_approval_request)
-        self.agent_signals.guide_requested.connect(self._show_agent_guidance)
+        self.agent_signals.consent_requested.connect(self._handle_consent_request)
         self.agent_signals.transcription_finished.connect(self._transcription_finished)
         self.agent_signals.transcription_failed.connect(self._transcription_failed)
         self.agent_running = False
+        self._requested_from_window = False
+        self.point_watcher: PointWatcher | None = None
+        self._include_screenshot = True
+        self.desktop = WindowsDesktop(include_screenshot=lambda: self._include_screenshot)
+        self.runtime = CompanionRuntime(
+            self.provider_registry,
+            self.registry,
+            self.desktop,
+            consent=self._request_consent,
+            progress=self.agent_signals.progress.emit,
+        )
         self.voice_recorder = VoiceRecorder(self)
         self.voice_recorder.recording_started.connect(self._voice_recording_started)
         self.voice_recorder.recording_finished.connect(self._voice_recording_finished)
@@ -128,6 +129,9 @@ class CherryMainWindow(QMainWindow):
         self.active_window_timer = QTimer(self)
         self.active_window_timer.timeout.connect(self._refresh_active_window)
         self.active_window_timer.start(750)
+        self.point_timer = QTimer(self)
+        self.point_timer.timeout.connect(self._poll_pointed_control)
+        self.point_timer.start(50)
         self._refresh_active_window()
         self._refresh_provider_table()
         self._refresh_server_table()
@@ -159,12 +163,12 @@ class CherryMainWindow(QMainWindow):
         )
 
         mode_row = QHBoxLayout()
-        mode_label = QLabel("Mode")
-        self.mode_input = QComboBox()
-        for mode in InteractionMode:
-            self.mode_input.addItem(mode.value.title(), mode)
-        mode_row.addWidget(mode_label)
-        mode_row.addWidget(self.mode_input)
+        permission_label = QLabel("CHERRY may act on screen")
+        self.permission_input = QComboBox()
+        self.permission_input.addItem("Ask first", ScreenPermission.ASK)
+        self.permission_input.addItem("Never", ScreenPermission.NEVER)
+        mode_row.addWidget(permission_label)
+        mode_row.addWidget(self.permission_input)
         provider_label = QLabel("Model")
         self.provider_input = QComboBox()
         self.provider_input.currentIndexChanged.connect(self._provider_combo_changed)
@@ -172,6 +176,7 @@ class CherryMainWindow(QMainWindow):
         mode_row.addWidget(self.provider_input, 1)
         self.screenshot_input = QCheckBox("Include window screenshot")
         self.screenshot_input.setChecked(True)
+        self.screenshot_input.toggled.connect(self._screenshot_toggled)
         self.screenshot_input.setToolTip(
             "The active-window image is sent to the selected model provider."
         )
@@ -180,7 +185,7 @@ class CherryMainWindow(QMainWindow):
 
         self.prompt_input = QTextEdit()
         self.prompt_input.setPlaceholderText(
-            "Ask about the active application, request visual guidance, or propose an action..."
+            "Ask a question, say next, or tell CHERRY what to do..."
         )
         self.prompt_input.setMaximumHeight(150)
 
@@ -194,15 +199,19 @@ class CherryMainWindow(QMainWindow):
         self.voice_button.clicked.connect(self._toggle_voice_recording)
         test_cursor_button = QPushButton("Test cursor companion")
         test_cursor_button.clicked.connect(self._show_cursor_demo)
+        new_task_button = QPushButton("New task")
+        new_task_button.setToolTip("Forget the current task and conversation.")
+        new_task_button.clicked.connect(self._start_new_task)
         inspect_button = QPushButton("Inspect available MCPs")
         inspect_button.clicked.connect(self._show_matching_servers)
         action_row.addWidget(self.run_button)
         action_row.addWidget(self.voice_button)
+        action_row.addWidget(new_task_button)
         action_row.addWidget(test_cursor_button)
         action_row.addWidget(inspect_button)
         action_row.addStretch()
 
-        self.status_label = QLabel("Ready. Choose a model, mode, and request.")
+        self.status_label = QLabel("Ready. Choose a model and ask.")
         self.status_label.setWordWrap(True)
         self.status_label.setStyleSheet("padding: 12px; color: #ffd0da;")
 
@@ -319,6 +328,7 @@ class CherryMainWindow(QMainWindow):
         active_window = get_active_window()
         if active_window and active_window.process_id != os.getpid():
             self.active_window = active_window
+            self.desktop.last_external = active_window
         if not self.active_window:
             self.active_app_label.setText("Active application: unavailable")
             return
@@ -332,93 +342,64 @@ class CherryMainWindow(QMainWindow):
         if not screen:
             return
         center = screen.availableGeometry().center()
-        WindowsAutomation().move_cursor(center.x(), center.y())
-        self.overlay.point_to(
-            QPoint(center.x(), center.y()), "CHERRY moved your real pointer here"
-        )
+        self.overlay.point_to(center, "CHERRY points like this")
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        exclude_from_capture(int(self.winId()))
 
     def summon_cursor_palette(self) -> None:
         self._refresh_active_window()
         self.cursor_palette.summon()
 
-    def _receive_cursor_prompt(self, prompt: str, mode: InteractionMode) -> None:
-        mode = InteractionMode(mode)
+    def _receive_cursor_prompt(self, prompt: str) -> None:
         self.prompt_input.setPlainText(prompt)
-        self.mode_input.setCurrentIndex(self.mode_input.findData(mode))
-        self.show()
-        self.raise_()
-        self.activateWindow()
-        self._run_prompt()
+        self.start_turn(prompt, from_window=False)
 
     def _run_prompt(self) -> None:
-        if self.agent_running:
-            return
         prompt = self.prompt_input.toPlainText().strip()
         if not prompt:
             QMessageBox.information(self, "Run CHERRY", "Enter a request first.")
             return
-        provider_id = self.provider_input.currentData()
-        provider = self.provider_registry.get(provider_id) if provider_id else None
-        if not provider:
-            QMessageBox.warning(
-                self,
-                "No model connected",
-                "Connect OpenAI, Anthropic, or local Ollama in the Models tab first.",
-            )
-            return
-        if not self.provider_registry.has_credentials(provider.id):
-            QMessageBox.warning(
-                self,
-                "Missing credentials",
-                f"{provider.name} does not have a saved API key.",
-            )
-            return
+        self.start_turn(prompt, from_window=True)
 
-        active = self.active_window or get_active_window()
-        active_application = active.executable_name if active else "Unknown"
-        active_title = active.title if active else ""
-        active_bounds = (
-            (active.left, active.top, active.right, active.bottom) if active else None
-        )
-        mode = self._selected_mode()
-        screen_image = (
-            self._capture_window(
-                active,
-                restore_cherry=mode is InteractionMode.EXPLAIN,
-            )
-            if active and self.screenshot_input.isChecked()
-            else None
-        )
-        servers = self.registry.matching_servers(active_application)
-        api_key = self.provider_registry.get_api_key(provider.id)
+    def start_turn(self, prompt: str, *, from_window: bool) -> None:
+        """Every trigger (typed, palette, voice, click) is the same kind of turn."""
 
+        if self.agent_running:
+            return
+        problem = self.runtime.configuration_problem()
+        if problem:
+            self.show()
+            QMessageBox.warning(self, "Model connection", problem)
+            return
+        self._clear_pointer()
+        permission = ScreenPermission(self.permission_input.currentData())
         self.agent_running = True
+        self._requested_from_window = from_window
         self.run_button.setEnabled(False)
         self.response_view.clear()
-        self.status_label.setText("Building the tool catalog...")
+        self.status_label.setText("Looking at the screen...")
+        self.hide()
         thread = threading.Thread(
             target=self._agent_worker,
-            args=(
-                provider,
-                api_key,
-                prompt,
-                mode,
-                active_application,
-                active_title,
-                active_bounds,
-                screen_image,
-                active.handle if active else None,
-                servers,
-            ),
+            args=(prompt, permission),
             daemon=True,
-            name="cherry-agent-run",
+            name="cherry-turn",
         )
-        thread.start()
-        if mode is not InteractionMode.EXPLAIN and active:
-            self.hide()
+        # Give Windows a moment to hand focus back before the first observation.
+        QTimer.singleShot(200, thread.start)
 
-    def _selected_mode(self) -> InteractionMode:
-        return InteractionMode(self.mode_input.currentData())
+    def _screenshot_toggled(self, checked: bool) -> None:
+        self._include_screenshot = checked
+
+    def _start_new_task(self) -> None:
+        if self.agent_running:
+            return
+        self.runtime.new_task()
+        self._clear_pointer()
+        self.response_view.clear()
+        self.status_label.setText("Started a new task.")
 
     def _toggle_voice_recording(self) -> None:
         if self.agent_running:
@@ -474,163 +455,149 @@ class CherryMainWindow(QMainWindow):
         self.voice_button.setText("Start voice")
         self.status_label.setText(f"Voice input failed: {error}")
 
-    def _agent_worker(
-        self,
-        provider,
-        api_key,
-        prompt,
-        mode,
-        active_application,
-        active_title,
-        active_bounds,
-        screen_image,
-        target_window_handle,
-        servers,
-    ) -> None:
-        async def run_agent() -> AgentRunOutcome:
-            catalog = await build_tool_catalog(servers)
-            automation = WindowsAutomation(
-                lambda x, y, label: self.agent_signals.guide_requested.emit(
-                    x, y, label
-                ),
-                target_window_handle=target_window_handle,
-            )
-            executor = CompositeToolExecutor(
-                DesktopToolExecutor(automation),
-                servers,
-            )
-            runner = AgentRunner(
-                create_model_session(provider, api_key),
-                executor,
-                mode,
-                approval_callback=self._request_approval,
-                progress_callback=self.agent_signals.progress.emit,
-            )
-            result = await runner.run(
-                prompt,
-                catalog.tools,
-                active_application,
-                active_title,
-                active_bounds,
-                screen_image,
-            )
-            return AgentRunOutcome(result, catalog.warnings)
-
+    def _agent_worker(self, prompt: str, permission: ScreenPermission) -> None:
         try:
-            outcome = asyncio.run(run_agent())
+            result = asyncio.run(self.runtime.run(prompt, permission))
         except Exception as error:
             self.agent_signals.failed.emit(str(error) or type(error).__name__)
             return
-        self.agent_signals.finished.emit(outcome)
+        self.agent_signals.finished.emit(result)
 
-    def _capture_window(
-        self,
-        active: ActiveWindow,
-        *,
-        restore_cherry: bool = False,
-    ) -> str | None:
-        center = QPoint(
-            (active.left + active.right) // 2,
-            (active.top + active.bottom) // 2,
-        )
-        screen = QGuiApplication.screenAt(center) or QGuiApplication.primaryScreen()
-        if not screen:
-            return None
-        pixmap = screen.grabWindow(active.handle)
-        if pixmap.isNull() or not image_has_visual_detail(pixmap.toImage()):
-            was_visible = self.isVisible()
-            self.overlay.hide()
-            self.hide()
-            QApplication.processEvents()
-            try:
-                WindowsAutomation(target_window_handle=active.handle).focus_target()
-                time.sleep(0.2)
-                QApplication.processEvents()
-                geometry = screen.geometry()
-                pixmap = screen.grabWindow(
-                    0,
-                    active.left - geometry.left(),
-                    active.top - geometry.top(),
-                    max(1, active.right - active.left),
-                    max(1, active.bottom - active.top),
-                )
-            finally:
-                if restore_cherry and was_visible:
-                    self.show()
-                    self.raise_()
-                    self.activateWindow()
-                    QApplication.processEvents()
-        if pixmap.isNull() or not image_has_visual_detail(pixmap.toImage()):
-            return None
-        encoded = QByteArray()
-        buffer = QBuffer(encoded)
-        if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
-            return None
-        if not pixmap.save(buffer, "PNG"):
-            return None
-        return "data:image/png;base64," + bytes(encoded.toBase64()).decode("ascii")
-
-    def _request_approval(self, tool: ToolDefinition, arguments: dict) -> bool:
-        request = ApprovalRequest(tool, arguments, threading.Event())
-        self.agent_signals.approval_requested.emit(request)
-        if not request.completed.wait(timeout=120):
+    def _request_consent(self, request: ConsentRequest) -> bool:
+        pending = PendingConsent(request, threading.Event())
+        self.agent_signals.consent_requested.emit(pending)
+        if not pending.completed.wait(timeout=CONSENT_TIMEOUT_SECONDS):
             return False
-        return request.approved
+        return pending.approved
 
-    def _handle_approval_request(self, request: ApprovalRequest) -> None:
+    def _handle_consent_request(self, pending: PendingConsent) -> None:
+        request = pending.request
         arguments = json.dumps(request.arguments, indent=2, ensure_ascii=False)
-        answer = QMessageBox.question(
-            self,
+        if request.covers_task:
+            text = (
+                f"May CHERRY act on screen for this task?\n\n{request.goal}\n\n"
+                f"First action: {request.description}\n\n"
+                "Press Esc or move the mouse at any time to take over."
+            )
+        else:
+            text = f"Tool: {request.tool.name}\nRisk: {request.tool.risk.value}\n\n{arguments}"
+        dialog = QMessageBox(
+            QMessageBox.Icon.Question,
             "Approve CHERRY action",
-            f"Tool: {request.tool.name}\nRisk: {request.tool.risk.value}\n\n{arguments}",
+            text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
-        request.approved = answer == QMessageBox.StandardButton.Yes
-        request.completed.set()
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
+        dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        exclude_from_capture(int(dialog.winId()))
+        pending.approved = dialog.exec() == QMessageBox.StandardButton.Yes
+        pending.completed.set()
 
-    def _show_agent_guidance(self, x: int, y: int, label: str) -> None:
-        self.overlay.point_to(QPoint(x, y), label)
+    def _poll_pointed_control(self) -> None:
+        watcher = self.point_watcher
+        if not watcher or self.agent_running:
+            return
+        automation = self.desktop.automation
+        if automation.escape_pressed():
+            self._clear_pointer()
+            return
+        active = get_active_window()
+        state = watcher.update(
+            active.handle if active else None,
+            automation.left_button_pressed(),
+            automation.cursor_position(),
+        )
+        if state is PointState.HIDDEN:
+            self.overlay.hide()
+            return
+        if state is PointState.CLICKED:
+            label = watcher.point.label
+            self._clear_pointer()
+            self.status_label.setText("Click noticed. Looking at the new screen...")
+            QTimer.singleShot(
+                500,
+                lambda: self.start_turn(
+                    f"I clicked the control you pointed at ({label}). What next?",
+                    from_window=False,
+                ),
+            )
+            return
+        if not self.overlay.isVisible():
+            self.overlay.point_to(
+                to_logical(watcher.point.x, watcher.point.y), watcher.point.label
+            )
+
+    def _clear_pointer(self) -> None:
+        self.point_watcher = None
+        self.overlay.hide()
 
     def _agent_progress(self, message: str) -> None:
         self.status_label.setText(message)
+        if self.agent_running and not self.isVisible():
+            self.overlay.point_to(to_logical(*self._cursor_or_default()), message)
 
-    def _agent_finished(self, outcome: AgentRunOutcome) -> None:
+    def _cursor_or_default(self) -> tuple[int, int]:
+        try:
+            return self.desktop.automation.cursor_position()
+        except OSError:
+            position = QCursor.pos()
+            return position.x(), position.y()
+
+    def _agent_finished(self, result: TurnResult) -> None:
         self.agent_running = False
         self.run_button.setEnabled(True)
-        result = outcome.result
         lines = [result.text]
         if result.executions:
             lines.extend(["", "Executed steps:"])
             for record in result.executions:
                 marker = "blocked" if record.blocked else "done"
                 lines.append(f"• [{marker}] {record.name}: {record.output}")
-        if outcome.warnings:
+        if result.warnings:
             lines.extend(["", "Connector warnings:"])
-            lines.extend(f"• {warning}" for warning in outcome.warnings)
+            lines.extend(f"• {warning}" for warning in result.warnings)
         self.response_view.setPlainText("\n".join(lines))
-        auto_summary = (
-            f" Auto selected {result.effective_mode.value.title()}."
-            if self._selected_mode() is InteractionMode.AUTO
-            else ""
-        )
         self.status_label.setText(
-            f"Completed in {result.turns} model turn(s) with "
-            f"{len(result.executions)} tool request(s).{auto_summary}"
+            {
+                TurnStatus.ANSWERED: f"Answered after {result.steps} action step(s).",
+                TurnStatus.PAUSED: "Paused. Say continue to resume.",
+                TurnStatus.STEP_LIMIT: "Step limit reached. Say continue to resume.",
+            }[result.status]
         )
+        point = result.point
+        if point:
+            self.point_watcher = PointWatcher(
+                point, self.desktop.automation.left_button_pressed()
+            )
+            self.overlay.point_to(
+                to_logical(point.x, point.y), f"{point.label}\n{result.text}"
+            )
+            return
+        if self._requested_from_window:
+            self.overlay.hide()
+            self._restore_window()
+            return
+        self.overlay.point_to(to_logical(*self._cursor_or_default()), result.text)
+        QTimer.singleShot(12_000, self._dismiss_message)
+
+    def _dismiss_message(self) -> None:
+        if not self.agent_running and not self.point_watcher:
+            self.overlay.hide()
+
+    def _restore_window(self) -> None:
         self.show()
         self.raise_()
         self.activateWindow()
 
     def _agent_failed(self, error: str) -> None:
         self.agent_running = False
+        self._clear_pointer()
         self.run_button.setEnabled(True)
         self.status_label.setText(f"CHERRY stopped: {error}")
         self.response_view.setPlainText(
             "The request could not be completed.\n\n"
             f"{error}\n\nCheck the model endpoint, API key, and MCP connection."
         )
-        self.show()
-        self.raise_()
-        self.activateWindow()
+        self._restore_window()
 
     def _show_matching_servers(self) -> None:
         if not self.active_window:

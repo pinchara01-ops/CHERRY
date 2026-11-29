@@ -1,0 +1,144 @@
+"""DesktopEnvironment backed by the real Windows desktop."""
+
+import ctypes
+import os
+import time
+from collections.abc import Callable, Sequence
+from ctypes import wintypes
+from math import dist
+
+from cherry.core.observation import Observation, Rect
+from cherry.desktop.automation import WindowsAutomation
+from cherry.desktop.capture import encode_for_model, grab_screen_region
+from cherry.desktop.uia import read_elements
+from cherry.desktop.windows import ActiveWindow, get_active_window, list_visible_windows
+
+DWMWA_EXTENDED_FRAME_BOUNDS = 9
+VIRTUAL_SCREEN_METRICS = (76, 77, 78, 79)
+
+
+def window_bounds(window: ActiveWindow) -> Rect:
+    """Visible frame of a window, without invisible borders, clipped to the screens."""
+
+    frame = wintypes.RECT()
+    dwmapi = ctypes.WinDLL("dwmapi")
+    dwmapi.DwmGetWindowAttribute.argtypes = [
+        wintypes.HWND,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    failed = dwmapi.DwmGetWindowAttribute(
+        window.handle,
+        DWMWA_EXTENDED_FRAME_BOUNDS,
+        ctypes.byref(frame),
+        ctypes.sizeof(frame),
+    )
+    if failed:
+        frame = wintypes.RECT(window.left, window.top, window.right, window.bottom)
+    metrics = ctypes.windll.user32.GetSystemMetrics
+    left, top, width, height = (metrics(index) for index in VIRTUAL_SCREEN_METRICS)
+    return Rect(
+        max(frame.left, left),
+        max(frame.top, top),
+        min(frame.right, left + width),
+        min(frame.bottom, top + height),
+    )
+
+
+class WindowsDesktop:
+    def __init__(
+        self,
+        automation: WindowsAutomation | None = None,
+        include_screenshot: Callable[[], bool] = lambda: True,
+        settle_seconds: float = 0.8,
+        takeover_distance: int = 40,
+    ) -> None:
+        self.automation = automation or WindowsAutomation()
+        self.include_screenshot = include_screenshot
+        self.settle_seconds = settle_seconds
+        self.takeover_distance = takeover_distance
+        self.last_external: ActiveWindow | None = None
+        self._armed_position: tuple[int, int] | None = None
+
+    def track_foreground(self) -> ActiveWindow | None:
+        """Remember the last window that was not CHERRY. Call periodically."""
+
+        active = get_active_window()
+        if active and active.process_id != os.getpid():
+            self.last_external = active
+        return self.last_external
+
+    def observe(self) -> Observation:
+        target = self.track_foreground()
+        if not target or not self.ensure_foreground(target.handle):
+            return Observation(None, "Unknown", "", Rect(0, 0, 0, 0))
+        bounds = window_bounds(target)
+        image = image_size = None
+        if self.include_screenshot():
+            encoded = encode_for_model(grab_screen_region(bounds))
+            if encoded:
+                image, image_size = encoded
+        return Observation(
+            window_handle=target.handle,
+            application=target.executable_name,
+            title=target.title,
+            bounds=bounds,
+            image=image,
+            image_size=image_size,
+            elements=read_elements(target.handle, bounds),
+        )
+
+    def ensure_foreground(self, window_handle: int | None) -> bool:
+        if not window_handle:
+            return False
+        active = get_active_window()
+        if active and active.handle == window_handle:
+            return True
+        if active and active.process_id != os.getpid():
+            return False
+        try:
+            self.automation.activate_window(window_handle)
+        except RuntimeError:
+            return False
+        time.sleep(0.15)
+        return True
+
+    def list_windows(self) -> list[ActiveWindow]:
+        return [window for window in list_visible_windows() if window.process_id != os.getpid()]
+
+    def activate_window(self, window_handle: int) -> None:
+        self.automation.activate_window(window_handle)
+        time.sleep(0.15)
+        self.track_foreground()
+
+    def move_pointer(self, x: int, y: int) -> None:
+        self.automation.move_cursor(x, y)
+
+    def click(self, x: int, y: int, button: str, count: int) -> None:
+        self.automation.click(button, count, x, y)
+
+    def type_text(self, text: str) -> None:
+        self.automation.type_text(text)
+
+    def press_keys(self, keys: Sequence[str]) -> None:
+        self.automation.press_keys(keys)
+
+    def settle(self, seconds: float | None = None) -> None:
+        time.sleep(self.settle_seconds if seconds is None else seconds)
+
+    def arm_takeover(self) -> None:
+        self.automation.escape_pressed()
+        self._armed_position = self.automation.cursor_position()
+
+    def takeover_reason(self, *, include_pointer: bool) -> str | None:
+        if self.automation.escape_pressed():
+            return "you pressed Esc"
+        if (
+            include_pointer
+            and self._armed_position
+            and dist(self._armed_position, self.automation.cursor_position())
+            > self.takeover_distance
+        ):
+            return "you moved the mouse"
+        return None

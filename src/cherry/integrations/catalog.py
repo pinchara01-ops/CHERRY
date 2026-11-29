@@ -1,29 +1,25 @@
 import asyncio
-from dataclasses import dataclass
 
-from cherry.core.tools import ToolDefinition
-from cherry.desktop.automation import desktop_tool_definitions
 from cherry.integrations.client import discover_server_tools
 from cherry.integrations.models import McpServerConfig
+from cherry.runtime.pipeline import ToolSet
 
-
-@dataclass(frozen=True, slots=True)
-class ToolCatalog:
-    tools: tuple[ToolDefinition, ...]
-    warnings: tuple[str, ...] = ()
+MAXIMUM_TOOLS = 64
 
 
 async def build_tool_catalog(
     servers: list[McpServerConfig],
-    maximum_tools: int = 20,
-) -> ToolCatalog:
-    tools = desktop_tool_definitions()
+    maximum_tools: int = MAXIMUM_TOOLS,
+) -> ToolSet:
+    """Discover MCP tools. One unreachable server never takes the others down."""
+
+    tools = []
     warnings: list[str] = []
     discoveries = await asyncio.gather(
         *(discover_server_tools(server) for server in servers),
         return_exceptions=True,
     )
-    seen_names = {tool.name for tool in tools}
+    seen_names: set[str] = set()
     for server, result in zip(servers, discoveries, strict=True):
         if isinstance(result, BaseException):
             warnings.append(
@@ -41,4 +37,4 @@ async def build_tool_catalog(
                 break
             tools.append(tool)
             seen_names.add(tool.name)
-    return ToolCatalog(tuple(tools), tuple(warnings))
+    return ToolSet(tuple(tools), tuple(warnings))

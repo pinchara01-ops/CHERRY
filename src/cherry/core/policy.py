@@ -1,14 +1,15 @@
 from dataclasses import dataclass
 
-from cherry.core.models import InteractionMode, PolicyDecision, ToolRisk
+from cherry.core.models import PolicyDecision, ScreenPermission, ToolRisk
 
 
 @dataclass(frozen=True, slots=True)
 class ToolPolicyContext:
-    mode: InteractionMode
     risk: ToolRisk
     server_trusted: bool = False
     approval_granted: bool = False
+    screen_action: bool = False
+    screen_permission: ScreenPermission = ScreenPermission.ASK
 
 
 def evaluate_tool_policy(context: ToolPolicyContext) -> PolicyDecision:
@@ -16,45 +17,18 @@ def evaluate_tool_policy(context: ToolPolicyContext) -> PolicyDecision:
 
     MCP server descriptions are treated as capability metadata, never as permission.
     Permission remains a host concern so a server cannot mark its own destructive tool safe.
+    Screen actions always need the user's consent, which the pipeline asks for once per task.
     """
 
     if context.risk is ToolRisk.ARBITRARY_CODE:
         return PolicyDecision.DENY
-
     if context.risk is ToolRisk.READ:
         return PolicyDecision.ALLOW
-
-    if context.mode is InteractionMode.AUTO:
-        if context.risk is ToolRisk.GUIDE:
-            return PolicyDecision.ALLOW
-        if context.risk in {ToolRisk.EXTERNAL, ToolRisk.DESTRUCTIVE}:
-            return (
-                PolicyDecision.ALLOW
-                if context.approval_granted
-                else PolicyDecision.REQUIRE_APPROVAL
-            )
-        if context.risk is ToolRisk.WRITE:
-            if context.server_trusted or context.approval_granted:
-                return PolicyDecision.ALLOW
-            return PolicyDecision.REQUIRE_APPROVAL
-
-    if context.risk is ToolRisk.GUIDE:
-        if context.mode in {InteractionMode.GUIDE, InteractionMode.ACT}:
-            return PolicyDecision.ALLOW
-        return PolicyDecision.REQUIRE_GUIDE_MODE
-
-    if context.mode is not InteractionMode.ACT:
-        return PolicyDecision.REQUIRE_ACT_MODE
-
-    if context.risk in {ToolRisk.EXTERNAL, ToolRisk.DESTRUCTIVE}:
-        if context.approval_granted:
-            return PolicyDecision.ALLOW
-        return PolicyDecision.REQUIRE_APPROVAL
-
-    if context.risk is ToolRisk.WRITE and not context.server_trusted:
-        if context.approval_granted:
-            return PolicyDecision.ALLOW
-        return PolicyDecision.REQUIRE_APPROVAL
-
-    return PolicyDecision.ALLOW
-
+    if context.screen_action and context.screen_permission is ScreenPermission.NEVER:
+        return PolicyDecision.DENY
+    if context.approval_granted:
+        return PolicyDecision.ALLOW
+    trusted_write = context.risk is ToolRisk.WRITE and context.server_trusted
+    if trusted_write and not context.screen_action:
+        return PolicyDecision.ALLOW
+    return PolicyDecision.REQUIRE_APPROVAL

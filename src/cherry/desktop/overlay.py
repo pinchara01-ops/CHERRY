@@ -1,15 +1,40 @@
-from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, Qt
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QPainter
+from PySide6.QtCore import QEasingCurve, QPoint, QPropertyAnimation, QRect, Qt
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QGuiApplication, QPainter
 from PySide6.QtWidgets import QWidget
+
+from cherry.desktop.capture import exclude_from_capture
+
+MAXIMUM_LABEL = 420
+
+
+def to_logical(x: int, y: int) -> QPoint:
+    """Convert physical screen pixels (Windows input) to Qt's scaled coordinates.
+
+    On Windows, Qt keeps each screen's native top-left and scales only its size.
+    """
+
+    for screen in QGuiApplication.screens():
+        geometry = screen.geometry()
+        ratio = screen.devicePixelRatio()
+        offset_x = x - geometry.x()
+        offset_y = y - geometry.y()
+        if 0 <= offset_x < geometry.width() * ratio and 0 <= offset_y < geometry.height() * ratio:
+            return QPoint(
+                geometry.x() + round(offset_x / ratio),
+                geometry.y() + round(offset_y / ratio),
+            )
+    return QPoint(x, y)
 
 
 class CursorCompanionOverlay(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self._label = "CHERRY"
+        self._font = QFont("Segoe UI", 10, QFont.Weight.DemiBold)
         self.setFixedSize(220, 58)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.Tool
@@ -22,7 +47,18 @@ class CursorCompanionOverlay(QWidget):
         self._animation.setEasingCurve(QEasingCurve.Type.OutCubic)
 
     def point_to(self, point: QPoint, label: str) -> None:
+        if len(label) > MAXIMUM_LABEL:
+            label = label[: MAXIMUM_LABEL - 3].rstrip() + "..."
         self._label = label
+        text_bounds = QFontMetrics(self._font).boundingRect(
+            QRect(0, 0, 336, 1000),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
+            label,
+        )
+        self.setFixedSize(
+            min(380, max(180, text_bounds.width() + 28)),
+            max(58, text_bounds.height() + 24),
+        )
         target = point + QPoint(18, 18)
         screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
         if screen:
@@ -35,9 +71,14 @@ class CursorCompanionOverlay(QWidget):
         self._animation.setStartValue(self.pos())
         self._animation.setEndValue(target)
         self.show()
+        exclude_from_capture(int(self.winId()))
         self.raise_()
         self._animation.start()
         self.update()
+
+    @property
+    def label(self) -> str:
+        return self._label
 
     def paintEvent(self, event) -> None:  # noqa: N802
         del event
@@ -50,10 +91,11 @@ class CursorCompanionOverlay(QWidget):
         painter.drawRoundedRect(bubble, 14, 14)
 
         painter.setPen(QColor("#fff6ef"))
-        painter.setFont(QFont("Segoe UI", 10, QFont.Weight.DemiBold))
+        painter.setFont(self._font)
         painter.drawText(
             bubble.adjusted(12, 8, -10, -8),
-            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            Qt.AlignmentFlag.AlignVCenter
+            | Qt.AlignmentFlag.AlignLeft
+            | Qt.TextFlag.TextWordWrap,
             self._label,
         )
-

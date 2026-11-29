@@ -187,4 +187,6 @@ async def call_server_tool(
             serialized = json.dumps(payload, ensure_ascii=False)
             if len(serialized) > 12_000:
                 serialized = serialized[:12_000] + "... [truncated by CHERRY]"
+            if result.is_error:
+                raise RuntimeError(f"The MCP server reported an error: {serialized}")
             return serialized

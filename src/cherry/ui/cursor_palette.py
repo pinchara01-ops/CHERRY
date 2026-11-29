@@ -1,7 +1,6 @@
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import (
-    QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -10,11 +9,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from cherry.core.models import InteractionMode
+from cherry.desktop.capture import exclude_from_capture
 
 
 class CursorPalette(QWidget):
-    submitted = Signal(str, object)
+    submitted = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
@@ -33,7 +32,7 @@ class CursorPalette(QWidget):
                 border: 1px solid #ff6b8a;
                 border-radius: 16px;
             }
-            QLineEdit, QComboBox {
+            QLineEdit {
                 background: #421829;
                 color: #fff4ec;
                 border: 1px solid #713047;
@@ -62,16 +61,12 @@ class CursorPalette(QWidget):
         header.addWidget(hint)
 
         self.prompt_input = QLineEdit()
-        self.prompt_input.setPlaceholderText("Ask, get guided, or act in the current app...")
+        self.prompt_input.setPlaceholderText("Ask, say next, or tell me what to do...")
         self.prompt_input.returnPressed.connect(self._submit)
 
         action_row = QHBoxLayout()
-        self.mode_input = QComboBox()
-        for mode in InteractionMode:
-            self.mode_input.addItem(mode.value.title(), mode)
         send_button = QPushButton("Send")
         send_button.clicked.connect(self._submit)
-        action_row.addWidget(self.mode_input)
         action_row.addStretch()
         action_row.addWidget(send_button)
 
@@ -93,6 +88,7 @@ class CursorPalette(QWidget):
         y = max(bounds.top(), y)
         self.move(x, y)
         self.show()
+        exclude_from_capture(int(self.winId()))
         self.raise_()
         self.activateWindow()
         self.prompt_input.setFocus(Qt.FocusReason.ShortcutFocusReason)
@@ -101,7 +97,7 @@ class CursorPalette(QWidget):
         prompt = self.prompt_input.text().strip()
         if not prompt:
             return
-        self.submitted.emit(prompt, InteractionMode(self.mode_input.currentData()))
+        self.submitted.emit(prompt)
         self.prompt_input.clear()
         self.hide()
 

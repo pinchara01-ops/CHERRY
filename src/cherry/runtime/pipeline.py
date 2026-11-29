@@ -1,0 +1,410 @@
+"""One loop for explaining, guiding and acting.
+
+observe -> context -> model -> respond -> (act once, observe again) -> remember
+"""
+
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any, Protocol
+
+from cherry.core.models import PolicyDecision, ScreenPermission, ToolRisk
+from cherry.core.observation import Observation
+from cherry.core.policy import ToolPolicyContext, evaluate_tool_policy
+from cherry.core.tools import (
+    ModelTurn,
+    ToolCall,
+    ToolCallResult,
+    ToolDefinition,
+    ToolExecutionRecord,
+)
+from cherry.desktop.environment import DesktopEnvironment
+from cherry.runtime import desktop_tools
+from cherry.runtime.context import (
+    Exchange,
+    Memory,
+    TaskState,
+    TaskStatus,
+    system_prompt,
+    user_message,
+)
+from cherry.runtime.reply import PointRequest, parse_reply
+
+MAXIMUM_STEPS = 12
+SKIPPED = (
+    "Skipped: one action per step. Check the new observation, then request it again if it "
+    "is still needed."
+)
+NOT_ALLOWED = (
+    "Not allowed: the user declined or CHERRY's policy blocks this. Do not retry; guide the "
+    "user instead."
+)
+
+
+class ModelSession(Protocol):
+    async def start(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        tools: Sequence[ToolDefinition],
+        screen_image: str | None = None,
+        history: Sequence[tuple[str, str]] = (),
+    ) -> ModelTurn: ...
+
+    async def continue_with_results(
+        self,
+        results: Sequence[ToolCallResult],
+        tools: Sequence[ToolDefinition],
+        follow_up: str = "",
+        screen_image: str | None = None,
+    ) -> ModelTurn: ...
+
+
+class ToolExecutor(Protocol):
+    """Runs everything that is not a screen action, such as MCP tools."""
+
+    async def execute(self, tool: ToolDefinition, arguments: dict[str, Any]) -> str: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSet:
+    tools: tuple[ToolDefinition, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ConsentRequest:
+    tool: ToolDefinition
+    arguments: dict[str, Any]
+    description: str
+    goal: str
+    covers_task: bool
+    """True when one yes covers every screen action in this task."""
+
+
+class TurnStatus(StrEnum):
+    ANSWERED = "answered"
+    PAUSED = "paused"
+    STEP_LIMIT = "step_limit"
+
+
+@dataclass(frozen=True, slots=True)
+class ScreenPoint:
+    x: int
+    y: int
+    label: str
+    window_handle: int
+
+
+@dataclass(frozen=True, slots=True)
+class TurnResult:
+    text: str
+    status: TurnStatus = TurnStatus.ANSWERED
+    point: ScreenPoint | None = None
+    executions: tuple[ToolExecutionRecord, ...] = ()
+    steps: int = 0
+    task_done: bool = False
+    warnings: tuple[str, ...] = ()
+
+
+ToolProvider = Callable[[str], Awaitable[ToolSet]]
+ConsentCallback = Callable[[ConsentRequest], bool]
+ProgressCallback = Callable[[str], None]
+
+
+async def _no_tools(_application: str) -> ToolSet:
+    return ToolSet()
+
+
+class _Paused(Exception):
+    """The user took control back."""
+
+
+class TurnPipeline:
+    def __init__(
+        self,
+        session_factory: Callable[[], ModelSession],
+        desktop: DesktopEnvironment,
+        memory: Memory,
+        *,
+        tool_provider: ToolProvider = _no_tools,
+        tool_executor: ToolExecutor | None = None,
+        consent: ConsentCallback = lambda _request: False,
+        progress: ProgressCallback = lambda _message: None,
+        screen_permission: ScreenPermission = ScreenPermission.ASK,
+        maximum_steps: int = MAXIMUM_STEPS,
+    ) -> None:
+        self.session_factory = session_factory
+        self.desktop = desktop
+        self.memory = memory
+        self.tool_provider = tool_provider
+        self.tool_executor = tool_executor
+        self.consent = consent
+        self.progress = progress
+        self.screen_permission = screen_permission
+        self.maximum_steps = maximum_steps
+
+    async def run(self, request: str) -> TurnResult:
+        task = self.memory.begin_turn(request)
+        records: list[ToolExecutionRecord] = []
+        warnings: tuple[str, ...] = ()
+        steps = 0
+        try:
+            self.progress("Looking at the screen...")
+            observation = await asyncio.to_thread(self.desktop.observe)
+            external = await self.tool_provider(observation.application)
+            warnings = external.warnings
+            tools = [
+                *desktop_tools.desktop_tool_definitions(self.screen_permission),
+                *external.tools,
+            ]
+            catalog = {tool.name: tool for tool in tools}
+            session = self.session_factory()
+            self.desktop.arm_takeover()
+            self.progress("Thinking...")
+            turn = await session.start(
+                system_prompt(self.screen_permission),
+                user_message(task, observation, request),
+                tools,
+                observation.image,
+                tuple((item.user, item.assistant) for item in self.memory.history()),
+            )
+            while turn.tool_calls:
+                if steps >= self.maximum_steps:
+                    return self._stop(
+                        request,
+                        TurnStatus.STEP_LIMIT,
+                        f"I stopped after {steps} steps. Say continue to keep going.",
+                        records,
+                        steps,
+                        warnings,
+                    )
+                steps += 1
+                results = await self._step(task, turn, catalog, observation, records)
+                await asyncio.to_thread(self.desktop.settle)
+                self._check_stop(include_pointer=False)
+                observation = await asyncio.to_thread(self.desktop.observe)
+                self.desktop.arm_takeover()
+                self.progress(f"Step {steps}: checking the result...")
+                turn = await session.continue_with_results(
+                    results,
+                    tools,
+                    f"{task.describe()}\n\n{observation.describe()}",
+                    observation.image,
+                )
+        except _Paused as pause:
+            task.screen_consent = None
+            return self._stop(
+                request,
+                TurnStatus.PAUSED,
+                f"Paused because {pause}. Say continue when you want me to carry on.",
+                records,
+                steps,
+                warnings,
+            )
+        except Exception as error:
+            # Keep continuity: the next turn should know this one did not finish.
+            task.status = TaskStatus.PAUSED
+            self._remember(request, f"(stopped by an error: {error})", records, None)
+            raise
+        return self._answer(request, turn.text, observation, records, steps, warnings)
+
+    def _check_stop(self, *, include_pointer: bool) -> None:
+        reason = self.desktop.takeover_reason(include_pointer=include_pointer)
+        if reason:
+            raise _Paused(reason)
+
+    async def _step(
+        self,
+        task: TaskState,
+        turn: ModelTurn,
+        catalog: dict[str, ToolDefinition],
+        observation: Observation,
+        records: list[ToolExecutionRecord],
+    ) -> list[ToolCallResult]:
+        """Run one model step: any number of reads, at most one state-changing action."""
+
+        results: list[ToolCallResult] = []
+        acted = False
+        for call in turn.tool_calls:
+            self._check_stop(include_pointer=False)
+            tool = catalog.get(call.name)
+            if not tool:
+                reason = f"Unknown or unavailable tool: {call.name}"
+                results.append(self._refuse(records, call, reason))
+                continue
+            if acted:
+                results.append(self._refuse(records, call, SKIPPED))
+                continue
+            allowed, asked = self._authorize(task, tool, call, observation)
+            if not allowed:
+                results.append(self._refuse(records, call, NOT_ALLOWED))
+                continue
+            changes_state = tool.risk is not ToolRisk.READ
+            if changes_state and tool.source == desktop_tools.SOURCE:
+                if asked:
+                    # Answering the consent question moved the mouse.
+                    self.desktop.arm_takeover()
+                self._check_stop(include_pointer=True)
+            result, record = await self._execute(tool, call, observation)
+            results.append(result)
+            records.append(record)
+            if changes_state:
+                acted = True
+                if not result.is_error:
+                    task.last_action = desktop_tools.describe_action(
+                        tool.name, call.arguments, observation
+                    )
+                    task.expected_result = call.arguments.get("expect")
+                # CHERRY itself just moved the pointer.
+                self.desktop.arm_takeover()
+        return results
+
+    def _authorize(
+        self,
+        task: TaskState,
+        tool: ToolDefinition,
+        call: ToolCall,
+        observation: Observation,
+    ) -> tuple[bool, bool]:
+        """Return (allowed, whether the user was asked just now)."""
+
+        screen_action = tool.source == desktop_tools.SOURCE
+
+        def decide(approved: bool) -> PolicyDecision:
+            return evaluate_tool_policy(
+                ToolPolicyContext(
+                    risk=tool.risk,
+                    server_trusted=tool.trusted,
+                    approval_granted=approved,
+                    screen_action=screen_action,
+                    screen_permission=self.screen_permission,
+                )
+            )
+
+        decision = decide(screen_action and task.screen_consent is True)
+        if decision is not PolicyDecision.REQUIRE_APPROVAL:
+            return decision is PolicyDecision.ALLOW, False
+        if screen_action and task.screen_consent is False:
+            return False, False
+        approved = self.consent(
+            ConsentRequest(
+                tool,
+                call.arguments,
+                desktop_tools.describe_action(tool.name, call.arguments, observation),
+                task.goal,
+                covers_task=screen_action,
+            )
+        )
+        if screen_action:
+            task.screen_consent = approved
+        return decide(approved) is PolicyDecision.ALLOW, True
+
+    async def _execute(
+        self, tool: ToolDefinition, call: ToolCall, observation: Observation
+    ) -> tuple[ToolCallResult, ToolExecutionRecord]:
+        description = desktop_tools.describe_action(tool.name, call.arguments, observation)
+        self.progress(f"Running {description}...")
+        failed = False
+        try:
+            if tool.source == desktop_tools.SOURCE:
+                output = await asyncio.to_thread(
+                    desktop_tools.run_desktop_tool,
+                    self.desktop,
+                    tool.name,
+                    call.arguments,
+                    observation,
+                )
+            elif self.tool_executor:
+                output = await self.tool_executor.execute(tool, call.arguments)
+            else:
+                raise RuntimeError("No executor is configured for this tool.")
+        except Exception as error:
+            failed = True
+            output = f"Tool failed: {str(error) or type(error).__name__}"
+        return (
+            ToolCallResult(call.id, call.name, output, is_error=failed),
+            ToolExecutionRecord(call.name, call.arguments, output, blocked=failed),
+        )
+
+    @staticmethod
+    def _refuse(
+        records: list[ToolExecutionRecord], call: ToolCall, reason: str
+    ) -> ToolCallResult:
+        records.append(ToolExecutionRecord(call.name, call.arguments, reason, blocked=True))
+        return ToolCallResult(call.id, call.name, reason, is_error=True)
+
+    def _answer(
+        self,
+        request: str,
+        text: str,
+        observation: Observation,
+        records: list[ToolExecutionRecord],
+        steps: int,
+        warnings: tuple[str, ...],
+    ) -> TurnResult:
+        reply = parse_reply(text)
+        if reply.goal:
+            self.memory.set_goal(reply.goal)
+        if reply.task_done and self.memory.task:
+            self.memory.task.status = TaskStatus.DONE
+        point = self._place_pointer(reply.point, observation)
+        answer = reply.text or (point.label if point else "The model returned no text.")
+        self._remember(request, answer, records, point.label if point else None)
+        return TurnResult(
+            answer,
+            TurnStatus.ANSWERED,
+            point,
+            tuple(records),
+            steps,
+            reply.task_done,
+            warnings,
+        )
+
+    def _place_pointer(
+        self, requested: PointRequest | None, observation: Observation
+    ) -> ScreenPoint | None:
+        if not requested or observation.window_handle is None:
+            return None
+        try:
+            x, y = desktop_tools.resolve_position(
+                observation, requested.element_id, requested.x, requested.y
+            )
+        except ValueError as error:
+            self.progress(f"Could not point: {error}")
+            return None
+        # Never drag the pointer over a different app the user has switched to.
+        if self.desktop.ensure_foreground(observation.window_handle):
+            self.desktop.move_pointer(x, y)
+        return ScreenPoint(x, y, requested.label or "Here", observation.window_handle)
+
+    def _stop(
+        self,
+        request: str,
+        status: TurnStatus,
+        text: str,
+        records: list[ToolExecutionRecord],
+        steps: int,
+        warnings: tuple[str, ...],
+    ) -> TurnResult:
+        if self.memory.task:
+            self.memory.task.status = TaskStatus.PAUSED
+        self._remember(request, text, records, None)
+        return TurnResult(text, status, None, tuple(records), steps, False, warnings)
+
+    def _remember(
+        self,
+        request: str,
+        answer: str,
+        records: list[ToolExecutionRecord],
+        pointed_at: str | None,
+    ) -> None:
+        notes = []
+        done = [record.name for record in records if not record.blocked]
+        if done:
+            notes.append(f"tools used: {', '.join(done)}")
+        if pointed_at:
+            notes.append(f"pointed at: {pointed_at}")
+        suffix = f"\n({'; '.join(notes)})" if notes else ""
+        self.memory.remember(Exchange(request, f"{answer}{suffix}"))

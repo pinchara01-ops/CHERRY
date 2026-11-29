@@ -1,0 +1,82 @@
+"""Wires the user's configured model and MCP servers into one long-lived pipeline."""
+
+from collections.abc import Callable
+
+from cherry.core.models import ScreenPermission
+from cherry.desktop.environment import DesktopEnvironment
+from cherry.integrations.catalog import build_tool_catalog
+from cherry.integrations.executor import McpToolExecutor
+from cherry.integrations.registry import McpRegistry
+from cherry.providers.client import create_model_session
+from cherry.providers.registry import ProviderRegistry
+from cherry.runtime.context import ConversationMemory, Memory
+from cherry.runtime.pipeline import (
+    ConsentCallback,
+    ModelSession,
+    ProgressCallback,
+    ToolSet,
+    TurnPipeline,
+    TurnResult,
+)
+
+SessionFactory = Callable[..., ModelSession]
+
+
+class CompanionRuntime:
+    """Owns the memory, so every trigger continues the same conversation."""
+
+    def __init__(
+        self,
+        providers: ProviderRegistry,
+        servers: McpRegistry,
+        desktop: DesktopEnvironment,
+        *,
+        consent: ConsentCallback,
+        progress: ProgressCallback = lambda _message: None,
+        memory: Memory | None = None,
+        session_factory: SessionFactory = create_model_session,
+    ) -> None:
+        self.providers = providers
+        self.servers = servers
+        self.desktop = desktop
+        self.consent = consent
+        self.progress = progress
+        self.memory = memory or ConversationMemory()
+        self.session_factory = session_factory
+
+    def configuration_problem(self) -> str | None:
+        provider_id = self.providers.active_provider_id
+        provider = self.providers.get(provider_id) if provider_id else None
+        if not provider:
+            return "Connect OpenAI, Anthropic, or local Ollama in the Models tab first."
+        if not self.providers.has_credentials(provider.id):
+            return f"{provider.name} does not have a saved API key."
+        return None
+
+    def new_task(self) -> None:
+        self.memory.clear()
+
+    async def run(self, request: str, permission: ScreenPermission) -> TurnResult:
+        problem = self.configuration_problem()
+        if problem:
+            raise RuntimeError(problem)
+        provider = self.providers.get(self.providers.active_provider_id)
+        api_key = self.providers.get_api_key(provider.id)
+        executor = McpToolExecutor([])
+
+        async def tools_for(application: str) -> ToolSet:
+            matched = self.servers.matching_servers(application)
+            executor.servers.update({server.id: server for server in matched})
+            return await build_tool_catalog(matched)
+
+        pipeline = TurnPipeline(
+            lambda: self.session_factory(provider, api_key),
+            self.desktop,
+            self.memory,
+            tool_provider=tools_for,
+            tool_executor=executor,
+            consent=self.consent,
+            progress=self.progress,
+            screen_permission=permission,
+        )
+        return await pipeline.run(request)

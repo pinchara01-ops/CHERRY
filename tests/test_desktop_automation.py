@@ -1,8 +1,12 @@
-import asyncio
 import ctypes
 
-from cherry.desktop.automation import DesktopToolExecutor, Input, desktop_tool_definitions
-from cherry.desktop.windows import ActiveWindow
+import pytest
+
+from cherry.core.models import ScreenPermission
+from cherry.core.observation import Rect, UiElement
+from cherry.desktop.automation import Input
+from cherry.desktop.fake import FakeDesktop, fake_observation
+from cherry.runtime.desktop_tools import desktop_tool_definitions, run_desktop_tool
 
 
 def test_windows_input_structure_has_native_union_size() -> None:
@@ -10,69 +14,61 @@ def test_windows_input_structure_has_native_union_size() -> None:
     assert ctypes.sizeof(Input) == expected_size
 
 
-def test_desktop_tools_are_namespaced_and_bounded() -> None:
-    tools = desktop_tool_definitions()
-    assert len(tools) == 9
-    assert all(tool.name.startswith("desktop_") for tool in tools)
+def test_never_permission_offers_no_screen_actions() -> None:
+    names = {tool.name for tool in desktop_tool_definitions(ScreenPermission.NEVER)}
+
+    assert names == {"desktop_list_windows", "desktop_wait"}
 
 
-def test_guide_pointer_moves_the_real_cursor_without_clicking() -> None:
-    calls: list[tuple] = []
+def test_screenshot_pixels_are_scaled_to_screen_coordinates() -> None:
+    desktop = FakeDesktop()
+    observation = desktop.observe()
 
-    class FakeAutomation:
-        def move_cursor(self, x: int, y: int) -> None:
-            calls.append(("move", x, y))
+    run_desktop_tool(desktop, "desktop_click", {"x": 200, "y": 150}, observation)
 
-        def guide_callback(self, x: int, y: int, label: str) -> None:
-            calls.append(("label", x, y, label))
-
-    tool = next(tool for tool in desktop_tool_definitions() if tool.name == "desktop_guide_pointer")
-    executor = DesktopToolExecutor(FakeAutomation())
-
-    asyncio.run(executor.execute(tool, {"x": 320, "y": 240, "label": "Open settings"}))
-
-    assert calls == [
-        ("move", 320, 240),
-        ("label", 320, 240, "Open settings"),
-    ]
+    # 400x300 screenshot of an 800x600 window whose top-left is (100, 50).
+    assert desktop.actions == [("click", 500, 350, "left", 1)]
 
 
-def test_activate_window_is_limited_to_a_fresh_visible_window_catalog() -> None:
-    calls: list[tuple] = []
+def test_element_ids_aim_at_the_accessibility_bounds() -> None:
+    element = UiElement("e1", "Button", "New", Rect(200, 100, 260, 140))
+    desktop = FakeDesktop([fake_observation(elements=(element,))])
+    observation = desktop.observe()
 
-    class FakeAutomation:
-        def activate_window(self, handle: int) -> None:
-            calls.append(("activate", handle))
+    run_desktop_tool(desktop, "desktop_click", {"element_id": "e1"}, observation)
 
-    visible = ActiveWindow(42, "DaVinci Resolve - digicam", 9, "C:/Resolve.exe")
-    tool = next(
-        tool
-        for tool in desktop_tool_definitions()
-        if tool.name == "desktop_activate_window"
-    )
-    executor = DesktopToolExecutor(FakeAutomation(), window_provider=lambda: [visible])
-
-    output = asyncio.run(executor.execute(tool, {"window_handle": 42}))
-
-    assert calls == [("activate", 42)]
-    assert '"title": "DaVinci Resolve - digicam"' in output
+    assert desktop.actions == [("click", 230, 120, "left", 1)]
+    assert "(65, 35)" in observation.describe()
 
 
-def test_activate_window_rejects_stale_or_unlisted_handles() -> None:
-    class FakeAutomation:
-        def activate_window(self, _handle: int) -> None:
-            raise AssertionError("must not activate an unlisted window")
+@pytest.mark.parametrize("arguments", [{"x": 400, "y": 10}, {"element_id": "e9"}, {}])
+def test_unresolvable_targets_never_click(arguments: dict) -> None:
+    desktop = FakeDesktop()
+    observation = desktop.observe()
 
-    tool = next(
-        tool
-        for tool in desktop_tool_definitions()
-        if tool.name == "desktop_activate_window"
-    )
-    executor = DesktopToolExecutor(FakeAutomation(), window_provider=lambda: [])
+    with pytest.raises(ValueError):
+        run_desktop_tool(desktop, "desktop_click", arguments, observation)
 
-    try:
-        asyncio.run(executor.execute(tool, {"window_handle": 99}))
-    except ValueError as error:
-        assert "visible window catalog" in str(error)
-    else:
-        raise AssertionError("expected a stale handle to be rejected")
+    assert desktop.actions == []
+
+
+def test_input_is_refused_after_the_user_switches_windows() -> None:
+    desktop = FakeDesktop()
+    observation = desktop.observe()
+    desktop.foreground = 999
+
+    with pytest.raises(RuntimeError, match="active window changed"):
+        run_desktop_tool(desktop, "desktop_type_text", {"text": "secret"}, observation)
+
+    assert desktop.actions == []
+
+
+def test_activate_window_rejects_unlisted_handles() -> None:
+    desktop = FakeDesktop()
+
+    with pytest.raises(ValueError, match="current window list"):
+        run_desktop_tool(
+            desktop, "desktop_activate_window", {"window_handle": 42}, desktop.observe()
+        )
+
+    assert desktop.actions == []

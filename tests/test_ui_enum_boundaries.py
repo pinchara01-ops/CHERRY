@@ -5,7 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication
 
-from cherry.core.models import InteractionMode
+from cherry.core.models import ScreenPermission
 from cherry.desktop.windows import ActiveWindow
 from cherry.integrations.models import McpTransport
 from cherry.integrations.registry import McpRegistry
@@ -27,44 +27,30 @@ class MemorySecretStore:
         pass
 
 
-def test_main_window_normalizes_selected_mode(tmp_path: Path) -> None:
+def test_main_window_asks_before_acting_by_default(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     window = CherryMainWindow(
         McpRegistry(tmp_path / "mcp.json", MemorySecretStore()),
         ProviderRegistry(tmp_path / "providers.json", MemorySecretStore()),
     )
-    window.mode_input.setCurrentIndex(window.mode_input.findText("Guide"))
     app.processEvents()
 
-    assert window._selected_mode() is InteractionMode.GUIDE
+    assert ScreenPermission(window.permission_input.currentData()) is ScreenPermission.ASK
+    window.permission_input.setCurrentIndex(window.permission_input.findText("Never"))
+    assert ScreenPermission(window.permission_input.currentData()) is ScreenPermission.NEVER
 
 
-def test_auto_mode_is_the_default_in_both_entry_points(tmp_path: Path) -> None:
-    app = QApplication.instance() or QApplication([])
-    window = CherryMainWindow(
-        McpRegistry(tmp_path / "mcp.json", MemorySecretStore()),
-        ProviderRegistry(tmp_path / "providers.json", MemorySecretStore()),
-    )
-    palette = CursorPalette()
-    app.processEvents()
-
-    assert window._selected_mode() is InteractionMode.AUTO
-    assert InteractionMode(palette.mode_input.currentData()) is InteractionMode.AUTO
-
-
-def test_cursor_palette_emits_an_interaction_mode() -> None:
+def test_cursor_palette_emits_only_the_request() -> None:
     app = QApplication.instance() or QApplication([])
     palette = CursorPalette()
     palette.prompt_input.setText("Help with this app")
-    palette.mode_input.setCurrentIndex(palette.mode_input.findText("Act"))
-    submitted: list[tuple[str, InteractionMode]] = []
-    palette.submitted.connect(lambda prompt, mode: submitted.append((prompt, mode)))
+    submitted: list[str] = []
+    palette.submitted.connect(submitted.append)
 
     palette._submit()
     app.processEvents()
 
-    assert submitted[0][0] == "Help with this app"
-    assert submitted[0][1] is InteractionMode.ACT
+    assert submitted == ["Help with this app"]
 
 
 def test_local_mcp_dialog_builds_a_stdio_config() -> None:

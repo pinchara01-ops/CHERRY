@@ -1,7 +1,7 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
-from cherry.core.models import InteractionMode, ToolRisk
+from cherry.core.models import ToolRisk
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,11 +42,3 @@ class ToolExecutionRecord:
     arguments: dict[str, Any]
     output: str
     blocked: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class AgentResult:
-    text: str
-    executions: tuple[ToolExecutionRecord, ...] = field(default_factory=tuple)
-    turns: int = 1
-    effective_mode: InteractionMode = InteractionMode.EXPLAIN
