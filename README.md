@@ -94,6 +94,20 @@ commit.
 Deployment needs one repository secret, `VERCEL_TOKEN`
 (**Settings → Secrets and variables → Actions**).
 
+## Commit and README tools
+
+[`whackiest/`](whackiest) adds two reusable tools:
+
+- **Commit hooks** that read staged changes and suggest a message such as
+  `unbreak: resolve client issue`, for you to review and edit
+- A **GitHub Action** that keeps a README section suited to each project's kind
+
+```powershell
+python -m whackiest install
+```
+
+See [docs/whackiest.md](docs/whackiest.md).
+
 ## Features
 
 - Cursor palette summoned with `Ctrl+Alt+Space`

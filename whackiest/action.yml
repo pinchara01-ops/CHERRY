@@ -1,0 +1,49 @@
+name: wHACKiest README
+description: Generate or update a README that fits what the project actually is.
+
+inputs:
+  mode:
+    description: "commit (push the change) or pull-request (push a branch and open a PR)"
+    default: commit
+  anthropic-api-key:
+    description: "Optional. With it, a model phrases the sections from the same evidence."
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Generate the README
+      shell: bash
+      env:
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        WHACK_AI: ${{ inputs.anthropic-api-key != '' && '1' || '0' }}
+        PYTHONPATH: ${{ github.action_path }}/..
+      run: python3 -m whackiest readme --repo "$GITHUB_WORKSPACE"
+
+    - name: Publish the change
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        cd "$GITHUB_WORKSPACE"
+        if git diff --quiet -- README.md && git ls-files --error-unmatch README.md >/dev/null 2>&1; then
+          echo "README already up to date." >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+        fi
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        if [ "$MODE" = "pull-request" ]; then
+          git checkout -B whackiest/readme
+        fi
+        git add README.md
+        git commit -m "scribble: update generated README sections"
+        if [ "$MODE" = "pull-request" ]; then
+          git push --force origin whackiest/readme
+          gh pr create --fill --head whackiest/readme --base "$GITHUB_REF_NAME" \
+            || echo "Open a pull request from the whackiest/readme branch." >> "$GITHUB_STEP_SUMMARY"
+        else
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+          echo "README updated and committed." >> "$GITHUB_STEP_SUMMARY"
+        fi
