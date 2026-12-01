@@ -42,3 +42,6 @@ class ToolExecutionRecord:
     arguments: dict[str, Any]
     output: str
     blocked: bool = False
+    failed: bool = False
+    """It ran and went wrong, as opposed to being refused."""
+    milliseconds: float | None = None

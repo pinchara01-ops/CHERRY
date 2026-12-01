@@ -57,6 +57,43 @@ over the Model Context Protocol.
   protocols and data
 - **[Tool catalogue](docs/mcp-tools.md)**: every tool's schema, annotations, risk and consent
 
+## Observability
+
+Press **Live dashboard** in CHERRY (or pick it in the companion menu). A browser on the same
+computer opens `http://127.0.0.1:8765/` and updates every second:
+
+| Shown | Meaning |
+|---|---|
+| Actions per minute | Everything CHERRY did: requests, tool calls, voice, skills and your clicks |
+| Errors | Failures in the last hour, with a chart for the last five minutes |
+| Latency | Median and 95th percentile, overall and for model requests; consent waiting excluded |
+| Active users and devices | This computer plus devices watching an open study room |
+| Live log | Time, kind, action, outcome and duration |
+
+To see it move, open the dashboard and do any five things, for example press **New sticky
+note** a few times. Only metadata is recorded (never requests, replies, screen text or keys),
+in `%LOCALAPPDATA%\CHERRY\events.jsonl`. The dashboard is not reachable from the network.
+
+## CI/CD pipeline
+
+[`pipeline.yml`](.github/workflows/pipeline.yml) runs on every push and pull request:
+
+```mermaid
+flowchart LR
+    push["git push"] --> test["Lint and test<br/>(Windows)"]
+    test -- "main only" --> deploy["Stamp commit,<br/>deploy website"]
+    deploy --> check["Confirm the commit<br/>is live"]
+    test -- "main only" --> build["Build Windows app<br/>(artifact)"]
+```
+
+A failing test stops the deployment. To watch it: edit any line in `site/index.html`, commit
+to `main`, open the **Actions** tab, then reload [contactmikasa.org](https://contactmikasa.org).
+The footer and [`/version.json`](https://contactmikasa.org/version.json) show the deployed
+commit.
+
+Deployment needs one repository secret, `VERCEL_TOKEN`
+(**Settings → Secrets and variables → Actions**).
+
 ## Features
 
 - Cursor palette summoned with `Ctrl+Alt+Space`
@@ -158,8 +195,8 @@ Build the Windows application:
 .\scripts\build.ps1
 ```
 
-The executable directory is written to `dist\CHERRY`. GitHub Actions also
-publishes a `CHERRY-windows` artifact for every push to `main`.
+The executable directory is written to `dist\CHERRY`. The pipeline also publishes a
+`CHERRY-windows` artifact for every push to `main`.
 
 ## Repository layout
 
@@ -172,10 +209,12 @@ src/cherry/
   integrations/   MCP configuration, registry, client
   files/          shared-folder search and reading
   sharing/        study room server and viewer page
+  observability/  event log, metrics and live dashboard
   providers/      model adapters, voice and secure onboarding
   ui/             companion, palette, boxes, portals, MCP Hub
 docs/             architecture and tool catalogue
-scripts/          Windows build, tool catalogue export
+scripts/          Windows build, tool catalogue export, site stamping
+site/             landing page deployed by the pipeline
 tests/            unit, protocol and loop tests
 ```
 

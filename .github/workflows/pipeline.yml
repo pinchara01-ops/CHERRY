@@ -1,0 +1,95 @@
+name: Test and deploy
+
+# Every push is linted and tested. A push to main that passes goes live.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Lint and test
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Lint
+        run: python -m ruff check .
+      - name: Test
+        run: python -m pytest -q
+
+  deploy:
+    name: Deploy website
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # One deployment at a time, so an older commit never overtakes a newer one.
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    env:
+      # Identifiers, not secrets. The token is the secret.
+      VERCEL_ORG_ID: team_CIJOt3JCM0u5mrIwkRp0yWND
+      VERCEL_PROJECT_ID: prj_3t81d7KUbmE3uqAZvGDq7O0FHfK1
+      SITE_URL: https://contactmikasa.org
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stamp the page with this commit
+        run: python3 scripts/stamp_site.py _site "$GITHUB_SHA"
+      - name: Deploy to production
+        working-directory: _site
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::error::Add the VERCEL_TOKEN repository secret to enable deployment."
+            exit 1
+          fi
+          npx --yes vercel@50.37.3 deploy --prod --yes --token "$VERCEL_TOKEN"
+      - name: Confirm the commit is live
+        run: |
+          for attempt in $(seq 1 20); do
+            if curl -fsS "$SITE_URL/version.json?$attempt" | grep -q "$GITHUB_SHA"; then
+              echo "Live: $SITE_URL is serving ${GITHUB_SHA::7}" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::$SITE_URL is not serving this commit."
+          exit 1
+
+  build:
+    name: Build Windows app
+    needs: test
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Build
+        shell: pwsh
+        run: .\scripts\build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CHERRY-windows
+          path: dist/CHERRY
+          if-no-files-found: error

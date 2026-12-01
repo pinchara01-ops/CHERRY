@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from cherry.core.models import ScreenPermission
-from cherry.core.tools import ToolDefinition
+from cherry.core.tools import ToolDefinition, ToolExecutionRecord
 from cherry.desktop.environment import DesktopEnvironment
 from cherry.files import tools as file_tools
 from cherry.files.access import SharedFolders
@@ -57,7 +57,9 @@ class CompanionRuntime:
         session_factory: SessionFactory = create_model_session,
         folders: SharedFolders | None = None,
         preferences: Preferences | None = None,
+        on_tool: Callable[[ToolExecutionRecord], None] = lambda _record: None,
     ) -> None:
+        self.on_tool = on_tool
         self.providers = providers
         self.servers = servers
         self.desktop = desktop
@@ -113,5 +115,6 @@ class CompanionRuntime:
             screen_permission=permission,
             stop_requested=stop_requested,
             style=self.preferences.style,
+            on_tool=self.on_tool,
         )
         return await pipeline.run(request, attached, images)

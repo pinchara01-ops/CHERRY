@@ -100,6 +100,7 @@ class StudyRoom:
         self._last_ping = 0.0
         self._ghosts_until = 0.0
         self._guests: dict[str, dict[str, float]] = {}
+        self._viewers: dict[str, float] = {}
         self.link = ""
 
     @property
@@ -140,6 +141,18 @@ class StudyRoom:
             self._portal = {"version": 0, "image": None}
             self._ghosts_until = 0.0
             self._guests.clear()
+            self._viewers.clear()
+
+    def viewers(self, within: float = GUEST_MEMORY_SECONDS) -> list[str]:
+        """Addresses of the devices that looked at the room recently."""
+
+        now = time.monotonic()
+        with self._lock:
+            return sorted(a for a, seen in self._viewers.items() if now - seen <= within)
+
+    def _seen(self, address: str) -> None:
+        with self._lock:
+            self._viewers[address] = time.monotonic()
 
     def publish(self, **changes: str | None) -> None:
         """Update `screen`, `board` (base64 PNG) or `caption`. Ignored while closed."""
@@ -254,6 +267,7 @@ class StudyRoom:
                 if route == "":
                     self._send(HTTPStatus.OK, PAGE.encode(), "text/html; charset=utf-8")
                 elif route == "state":
+                    room._seen(self.client_address[0])
                     self._send(HTTPStatus.OK, room._snapshot(), "application/json")
                 elif route == "portal":
                     after = self.path.partition("?after=")[2]

@@ -67,9 +67,11 @@ class Extras(QObject):
         ask: Callable[..., None],
         screen_area: Callable[[], Rect | None],
         focus_changed: Callable[[bool], None],
+        record: Callable[[str], None] = lambda _name: None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
+        self.record = record
         self.room = room
         self.positions = positions
         self.notice = notice
@@ -110,12 +112,14 @@ class Extras(QObject):
             self.shelf.hide()
         else:
             self.shelf.present()
+            self.record("shelf opened")
 
     def sweep(self) -> None:
         attached, images = self.shelf.store.sweep()
         if not attached and not images:
             self.notice("Put something on the shelf first.")
             return
+        self.record("shelf swept")
         self.ask(SWEEP_REQUEST, attached, images)
 
     def clear_shelf(self) -> None:
@@ -140,6 +144,7 @@ class Extras(QObject):
             with hidden_from_own_capture():
                 picture = grab_screen_region(region)
             self.shelf.add_image(picture)
+            self.record("screen snipped")
 
         self._pick("Drag a box to put it on the shelf", take)
 
@@ -164,6 +169,7 @@ class Extras(QObject):
         widget.closed.connect(lambda _widget: self.close_portal(portal))
         widget.share_requested.connect(lambda _widget: self.toggle_share(portal))
         self.portals.append(portal)
+        self.record("portal opened")
         widget.present()
         portal.start()
         return portal
@@ -188,6 +194,7 @@ class Extras(QObject):
                 self._unshare(other)
         portal.shared = True
         portal.widget.share_button.setText("Stop sharing")
+        self.record("portal shared")
         self._publish_portal(portal)
 
     def _unshare(self, portal: LivePortal) -> None:
@@ -234,6 +241,7 @@ class Extras(QObject):
         self.watched.append(entry)
         widget.present()
         watcher.start()
+        self.record("classmate portal watched")
         return True
 
     def room_closed(self) -> None:
@@ -261,6 +269,7 @@ class Extras(QObject):
         if not area or not self.room.ghosts_allowed:
             return
         self.last_mark = describe_mark(ghost.name, ghost.points)
+        self.record("classmate sketch")
         if self.flow.focused:
             self.held += 1
             return
@@ -269,6 +278,7 @@ class Extras(QObject):
 
     def set_ghosts(self, allowed: bool) -> None:
         self.room.allow_ghosts(GHOST_MINUTES * 60 if allowed else 0)
+        self.record("ghost hands allowed" if allowed else "ghost hands stopped")
         if not allowed:
             self.ghosts.clear()
 

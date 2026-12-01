@@ -328,6 +328,28 @@ All under `%LOCALAPPDATA%\CHERRY`; none is encrypted.
 | `providers.json`, `mcp_servers.json` | Model and server settings, without secrets |
 | `voice.json`, `preferences.json`, `positions.json` | Voice choice, behaviour, box positions |
 | `notes.json`, `shelf.json`, `skills.json` | Sticky notes, shelf cards, saved skills |
+| `events.jsonl` | Monitoring metadata, no content |
+
+### Observability
+
+```mermaid
+flowchart LR
+    app["Turns, tools, voice,<br/>skills, user actions"] -- "record(metadata)" --> telemetry["Telemetry<br/>ring buffer"]
+    telemetry --> log[("events.jsonl<br/>1 MB, rotated")]
+    telemetry --> server["Dashboard server<br/>127.0.0.1 only"]
+    room["Study room viewers"] --> server
+    server -- "GET /data every second" --> browser["Browser"]
+```
+
+An event is `{at, kind, name, outcome, milliseconds, error type}`; names are filtered to plain
+characters. Tool calls are reported as they happen. Requests whose `Host` is not
+`127.0.0.1` or `localhost` are refused, so another website cannot read the data.
+
+### Delivery pipeline
+
+Every push is linted and tested on Windows. On `main`, a passing run stamps the commit into the
+website, deploys it, then polls `/version.json` until that commit is served. The Windows build
+runs beside it and is kept as an artifact. Deployments run one at a time.
 
 ### Concurrency
 
@@ -352,6 +374,7 @@ after 120 seconds.
 | `integrations/` | MCP configuration, registry, discovery and execution |
 | `files/` | Shared-folder search and reading |
 | `sharing/` | Study room server, viewer page and pictures |
+| `observability/` | Event log, metrics and dashboard |
 | `ui/` | Windows, companion, boxes, portals, ghost layer |
 
 ### Extension points

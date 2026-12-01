@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from cherry.core.models import ScreenPermission
 from cherry.core.observation import Rect
 from cherry.core.shapes import Shape, ShapeKind
+from cherry.core.tools import ToolExecutionRecord
 from cherry.desktop.annotations import AnnotationOverlay
 from cherry.desktop.capture import exclude_from_capture, set_visible_in_recordings
 from cherry.desktop.overlay import CursorCompanionOverlay, to_logical
@@ -41,6 +42,8 @@ from cherry.desktop.windows_environment import WindowsDesktop, process_at
 from cherry.files.access import SharedFolders
 from cherry.integrations.client import McpProbeResult, probe_server_safely
 from cherry.integrations.registry import McpRegistry
+from cherry.observability.dashboard import Dashboard
+from cherry.observability.telemetry import Kind, Outcome, Telemetry
 from cherry.providers.client import ProviderProbeResult, probe_provider
 from cherry.providers.elevenlabs import ElevenLabs
 from cherry.providers.models import ProviderKind
@@ -129,8 +132,13 @@ class CherryMainWindow(QMainWindow):
         notebook: Notebook | None = None,
         skill_book: SkillBook | None = None,
         shelf: ShelfStore | None = None,
+        telemetry: Telemetry | None = None,
     ) -> None:
         super().__init__()
+        self.telemetry = telemetry or Telemetry()
+        self.dashboard = Dashboard(self.telemetry, self._connected_devices)
+        # Time spent waiting for the user's yes, which is not CHERRY's latency.
+        self._waited = 0.0
         self.positions = positions or Positions()
         self.skill_book = skill_book or SkillBook()
         self._skill_draft: Skill | None = None
@@ -185,6 +193,7 @@ class CherryMainWindow(QMainWindow):
             ask=self._ask_with,
             screen_area=lambda: self._shared_area,
             focus_changed=self._focus_changed,
+            record=self._record_action,
             parent=self,
         )
         self.room_card.ghosts_toggled.connect(self.extras.set_ghosts)
@@ -204,6 +213,7 @@ class CherryMainWindow(QMainWindow):
             memory=self.memory,
             folders=self.folders,
             preferences=self.preferences,
+            on_tool=self._record_tool,
         )
         self.voice_recorder = VoiceRecorder(self)
         self.voice_recorder.recording_started.connect(self._voice_recording_started)
@@ -402,6 +412,10 @@ class CherryMainWindow(QMainWindow):
         self.shield_input.setChecked(self.preferences.flow_shield)
         self.shield_input.toggled.connect(self._shield_toggled)
         more_row.addWidget(self.shield_input)
+        dashboard_button = QPushButton("Live dashboard")
+        dashboard_button.setToolTip("Actions, errors, latency and connected devices, live.")
+        dashboard_button.clicked.connect(self.open_dashboard)
+        more_row.addWidget(dashboard_button)
         more_row.addStretch()
 
         self.status_label = QLabel("Ready. Choose a model and ask.")
@@ -636,6 +650,7 @@ class CherryMainWindow(QMainWindow):
     def stop_cherry(self) -> None:
         """Stop the running turn, or dismiss the hint CHERRY is showing."""
 
+        self._record_action("stop pressed")
         self.speaker.stop()
         if self.agent_running:
             self._stop_requested.set()
@@ -652,6 +667,7 @@ class CherryMainWindow(QMainWindow):
         if self.agent_running:
             return
         self.runtime.new_task()
+        self._record_action("new task")
         self.attached.clear()
         self._clear_pointer()
         self.whiteboard.hide()
@@ -713,6 +729,7 @@ class CherryMainWindow(QMainWindow):
         offers.setChecked(self.preferences.offer_help)
         offers.toggled.connect(self.character_tab.offer_input.setChecked)
         menu.addSeparator()
+        menu.addAction("Live dashboard", self.open_dashboard)
         menu.addAction("Gravity shelf", self.extras.toggle_shelf)
         menu.addAction("New live portal", self.extras.new_portal)
         menu.addAction("Watch a classmate's portal", self.extras.watch_room)
@@ -764,6 +781,7 @@ class CherryMainWindow(QMainWindow):
             self._notice("That link looks unusual, so I have not opened it.")
             return
         QDesktopServices.openUrl(QUrl(url))
+        self._record_action("link opened")
         self.instructions.dismiss_link()
         self.status_label.setText("Opened the link in your browser.")
 
@@ -925,13 +943,26 @@ class CherryMainWindow(QMainWindow):
         thread.start()
 
     def _transcription_worker(self, transcribe, audio_path: Path) -> None:
+        started = time.perf_counter()
         try:
             text = asyncio.run(transcribe(audio_path))
         except Exception as error:
+            self.telemetry.record(
+                Kind.VOICE,
+                "transcribe",
+                Outcome.ERROR,
+                (time.perf_counter() - started) * 1000,
+                type(error).__name__,
+            )
             self.agent_signals.transcription_failed.emit(
                 str(error) or type(error).__name__
             )
         else:
+            self.telemetry.record(
+                Kind.VOICE,
+                "transcribe",
+                milliseconds=(time.perf_counter() - started) * 1000,
+            )
             self.agent_signals.transcription_finished.emit(text)
         finally:
             audio_path.unlink(missing_ok=True)
@@ -957,9 +988,12 @@ class CherryMainWindow(QMainWindow):
         self._notice(f"Voice input failed: {error}", seconds=8)
 
     def _voice_problem(self, error: str) -> None:
+        self.telemetry.record(Kind.VOICE, "speak", Outcome.ERROR)
         self._notice(f"Could not speak: {error}", seconds=8)
 
     def _speaking_changed(self, speaking: bool) -> None:
+        if speaking:
+            self.telemetry.record(Kind.VOICE, "speak")
         if self.agent_running:
             return
         self.pill.set_state(PillState.SPEAKING if speaking else PillState.IDLE)
@@ -980,22 +1014,40 @@ class CherryMainWindow(QMainWindow):
         attached: tuple[Attachment, ...],
         images: tuple[str, ...] = (),
     ) -> None:
+        self._waited = 0.0
+        started = time.perf_counter()
+
+        def elapsed() -> float:
+            return (time.perf_counter() - started - self._waited) * 1000
+
         try:
             extra = (images,) if images else ()
             result = asyncio.run(
                 self.runtime.run(prompt, permission, stop, attached, *extra)
             )
         except Exception as error:
+            self.telemetry.record(
+                Kind.REQUEST, "request", Outcome.ERROR, elapsed(), type(error).__name__
+            )
             self.agent_signals.failed.emit(str(error) or type(error).__name__)
             return
+        paused = result.status is TurnStatus.PAUSED
+        self.telemetry.record(
+            Kind.REQUEST, "request", Outcome.BLOCKED if paused else Outcome.OK, elapsed()
+        )
         self.agent_signals.finished.emit(result)
 
     def _request_consent(self, request: ConsentRequest) -> bool:
         pending = PendingConsent(request, threading.Event())
         self.agent_signals.consent_requested.emit(pending)
-        if not pending.completed.wait(timeout=CONSENT_TIMEOUT_SECONDS):
-            return False
-        return pending.approved
+        asked = time.perf_counter()
+        answered = pending.completed.wait(timeout=CONSENT_TIMEOUT_SECONDS)
+        self._waited += time.perf_counter() - asked
+        approved = answered and pending.approved
+        self.telemetry.record(
+            Kind.ACTION, "consent", Outcome.OK if approved else Outcome.BLOCKED
+        )
+        return approved
 
     def _handle_consent_request(self, pending: PendingConsent) -> None:
         request = pending.request
@@ -1286,6 +1338,7 @@ class CherryMainWindow(QMainWindow):
         except ValueError as error:
             self._notice(str(error))
             return
+        self._record_action("note added")
         widget.activateWindow()
         widget.editor.setFocus()
         widget.editor.selectAll()
@@ -1299,6 +1352,7 @@ class CherryMainWindow(QMainWindow):
                 return
 
     def _reminder_rang(self, text: str) -> None:
+        self._record_action("reminder rang")
         self._notice(f"Reminder: {text[:200]}", seconds=15)
         if self.voice_settings.should_speak(False):
             self.speaker.say(f"Reminder. {text[:200]}")
@@ -1415,6 +1469,8 @@ class CherryMainWindow(QMainWindow):
             )
 
         def work() -> None:
+            started = time.perf_counter()
+            outcome = Outcome.OK
             try:
                 done = replay(
                     skill,
@@ -1426,9 +1482,14 @@ class CherryMainWindow(QMainWindow):
                 )
                 message = f"Skill '{skill.name}' finished {done} steps without using the model."
             except SkillStopped as reason:
+                outcome = Outcome.BLOCKED
                 message = f"Skill '{skill.name}' stopped: {reason}."
             except Exception as error:
+                outcome = Outcome.ERROR
                 message = f"Skill '{skill.name}' failed: {str(error) or type(error).__name__}"
+            self.telemetry.record(
+                Kind.SKILL, "replay", outcome, (time.perf_counter() - started) * 1000
+            )
             self.agent_signals.skill_finished.emit(message)
 
         thread = threading.Thread(target=work, daemon=True, name="cherry-skill")
@@ -1467,12 +1528,15 @@ class CherryMainWindow(QMainWindow):
         except OSError as error:
             self._notice(f"Could not open the room: {error}", seconds=8)
             return
+        self._record_action("study room opened")
         self.room_card.present(link)
         self.room_card.copy()
         self.room_button.setText("Close study room")
         self._notice("Study room open. The link is copied; paste it to your classmate.", 8)
 
     def close_study_room(self) -> None:
+        if self.room.open:
+            self._record_action("study room closed")
         self.room.stop()
         self.room_card.hide()
         self.remote_marks.clear()
@@ -1515,6 +1579,36 @@ class CherryMainWindow(QMainWindow):
             5000,
             lambda: self.remote_marks.clear() if shown is self._remote_ping else None,
         )
+
+    # --- observability ---
+
+    def _record_action(self, name: str) -> None:
+        self.telemetry.record(Kind.ACTION, name)
+
+    def _record_tool(self, record: ToolExecutionRecord) -> None:
+        if record.failed:
+            outcome = Outcome.ERROR
+        else:
+            outcome = Outcome.BLOCKED if record.blocked else Outcome.OK
+        self.telemetry.record(Kind.TOOL, record.name, outcome, record.milliseconds)
+
+    def _connected_devices(self) -> list[dict]:
+        """Called from the dashboard's thread: reads only thread-safe state."""
+
+        host = [{"name": "This computer", "role": "host"}]
+        return host + [
+            {"name": f"Device {address}", "role": "study room viewer"}
+            for address in self.room.viewers()
+        ]
+
+    def open_dashboard(self) -> None:
+        try:
+            link = self.dashboard.start()
+        except OSError as error:
+            self._notice(f"Could not start the dashboard: {error}", seconds=8)
+            return
+        QDesktopServices.openUrl(QUrl(link))
+        self._notice(f"Live dashboard: {link}", seconds=8)
 
     # --- shelf, portals and flow ---
 

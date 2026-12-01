@@ -5,6 +5,7 @@ observe -> context -> model -> respond -> (act once, observe again) -> remember
 
 import asyncio
 import threading
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -144,6 +145,18 @@ class _Paused(Exception):
     """The user took control back."""
 
 
+class _Records(list):
+    """The turn's executed and refused calls, announced as each one happens."""
+
+    def __init__(self, announce: Callable[[ToolExecutionRecord], None]) -> None:
+        super().__init__()
+        self.announce = announce
+
+    def append(self, record: ToolExecutionRecord) -> None:
+        super().append(record)
+        self.announce(record)
+
+
 class TurnPipeline:
     def __init__(
         self,
@@ -159,7 +172,9 @@ class TurnPipeline:
         maximum_steps: int = MAXIMUM_STEPS,
         stop_requested: threading.Event | None = None,
         style: str = "",
+        on_tool: Callable[[ToolExecutionRecord], None] = lambda _record: None,
     ) -> None:
+        self.on_tool = on_tool
         self.session_factory = session_factory
         self.desktop = desktop
         self.memory = memory
@@ -195,7 +210,7 @@ class TurnPipeline:
         task = self.memory.begin_turn(request)
         # Single risky actions the user approved but which could not run yet.
         self._approved: set[tuple] = set()
-        records: list[ToolExecutionRecord] = []
+        records: list[ToolExecutionRecord] = _Records(self.on_tool)
         # Repeatable steps; None once something cannot be replayed.
         self._steps: list[skills.Step] | None = []
         self._flow_application = ""
@@ -484,6 +499,7 @@ class TurnPipeline:
         description = desktop_tools.describe_action(tool.name, call.arguments, observation)
         self.progress(f"Running {description}...")
         failed = False
+        started = time.perf_counter()
         try:
             if tool.source == desktop_tools.WINDOWS_SOURCE:
                 seen = await asyncio.to_thread(
@@ -509,7 +525,14 @@ class TurnPipeline:
             output = f"Tool failed: {str(error) or type(error).__name__}"
         return (
             ToolCallResult(call.id, call.name, output, is_error=failed),
-            ToolExecutionRecord(call.name, call.arguments, output, blocked=failed),
+            ToolExecutionRecord(
+                call.name,
+                call.arguments,
+                output,
+                blocked=failed,
+                failed=failed,
+                milliseconds=(time.perf_counter() - started) * 1000,
+            ),
         )
 
     @staticmethod

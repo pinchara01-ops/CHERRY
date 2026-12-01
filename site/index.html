@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CHERRY - a companion beside your cursor</title>
+<meta name="description" content="CHERRY is a Windows companion that explains the app in front of you, points at what to click, teaches with diagrams and acts when you allow it.">
+<style>
+  :root { --paper:#ffffff; --blush:#fff3f6; --petal:#ffdbe5; --cherry:#cf2e5b; --deep:#7d1436; --ink:#26101a; --muted:#6f5560; --line:#f2dbe2; --pop:#ffc83d; }
+  html[data-accent="leaf"] { --pop:#8fd16a; }
+  * { box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:16px/1.6 "Segoe UI", system-ui, sans-serif; overflow-x:hidden; }
+  a { color:var(--cherry); }
+  .wrap { max-width:1180px; margin:0 auto; padding-left:24px; padding-right:24px; }
+  header { position:sticky; top:0; z-index:20; background:rgba(255,255,255,.94); backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
+  header .wrap { display:flex; align-items:center; gap:26px; height:64px; }
+  .brand { display:flex; align-items:center; gap:9px; font-weight:800; font-size:21px; letter-spacing:-.02em; text-decoration:none; color:var(--ink); }
+  nav { display:flex; gap:20px; margin-right:auto; }
+  nav a { text-decoration:none; color:var(--muted); font-size:14.5px; }
+  nav a:hover { color:var(--ink); }
+  .pill { display:inline-block; border-radius:999px; padding:10px 22px; text-decoration:none; font-weight:600; font-size:14.5px; border:1px solid var(--line); color:var(--ink); background:#fff; transition:transform .15s, box-shadow .15s; }
+  .pill:hover { transform:translateY(-1px); box-shadow:0 6px 18px rgba(125,20,54,.14); }
+  .pill.dark, .button { background:var(--ink); border-color:var(--ink); color:#fff; }
+  .pill.cherry { background:var(--cherry); border-color:var(--cherry); color:#fff; }
+  .mono { font:13px Consolas, "Cascadia Mono", monospace; color:var(--muted); }
+  .hero { text-align:center; padding:66px 20px 0; }
+  #audience { color:var(--cherry); display:inline-block; transition:opacity .3s, transform .3s; }
+  #audience.out { opacity:0; transform:translateY(-6px); }
+  h1 { font-weight:400; font-size:clamp(34px, 5.4vw, 60px); letter-spacing:-.025em; line-height:1.12; margin:20px auto 16px; max-width:900px; }
+  .lead { max-width:560px; margin:0 auto 22px; color:var(--muted); font-size:19px; font-weight:300; }
+  .actions { display:flex; gap:10px; justify-content:center; flex-wrap:wrap; position:relative; z-index:3; }
+  .stage { position:relative; height:360px; margin-top:136px; }
+  .band { position:absolute; inset:0; overflow:hidden; background:linear-gradient(100deg, #ffe6ec 0%, #ffd3df 48%, #ffe1d2 100%); }
+  .band::after { content:""; position:absolute; right:-120px; top:-160px; width:480px; height:480px; border-radius:50%; background:radial-gradient(circle, var(--pop) 0%, transparent 68%); opacity:.7; }
+  .guides { position:absolute; inset:0; width:100%; height:100%; z-index:1; }
+  .guides path { fill:none; stroke:#fff; stroke-width:3; vector-effect:non-scaling-stroke; stroke-dasharray:1600; stroke-dashoffset:1600; animation:trace 2.2s .5s ease-out forwards; }
+  .rise { position:absolute; left:50%; bottom:0; width:560px; height:500px; margin-left:-280px; overflow:hidden; z-index:2; pointer-events:none; }
+  .rise svg { position:absolute; left:0; top:0; width:560px; height:620px; animation:rise 1.5s .15s cubic-bezier(.16,.84,.28,1) both; }
+  .drift { transition:transform .25s ease-out; }
+  .ripple { transform-origin:center; transform-box:fill-box; opacity:0; animation:ripple 3.2s 1.7s ease-out infinite; }
+  .ripple.two { animation-delay:2.75s; }
+  .ripple.three { animation-delay:3.8s; }
+  .float { position:absolute; z-index:4; right:max(24px, calc(50% - 560px)); bottom:34px; width:300px; text-align:left; background:#fff; border-radius:16px; padding:14px 18px; box-shadow:0 18px 44px rgba(125,20,54,.18); transition:opacity .35s, transform .35s; }
+  .float.out { opacity:0; transform:translateY(10px); }
+  .tag { display:inline-block; font-size:12px; font-weight:600; background:var(--petal); color:var(--deep); border-radius:999px; padding:2px 10px; }
+  .float p { margin:8px 0 0; font-size:15px; }
+  .strip { text-align:center; padding:34px 20px 10px; }
+  .strip ul { list-style:none; display:flex; justify-content:center; flex-wrap:wrap; gap:14px 46px; padding:0; margin:14px 0 0; color:#a58a94; font-weight:600; font-size:19px; }
+  .plug { display:inline-block; max-width:660px; margin:22px 0 0; background:var(--blush); border:1px solid var(--line); border-radius:16px; padding:12px 20px; color:var(--muted); font-size:15px; }
+  .plug strong { color:var(--ink); }
+  section.wrap { padding-top:76px; }
+  h2 { font-weight:500; font-size:clamp(26px, 3.4vw, 36px); letter-spacing:-.02em; margin:8px 0 6px; line-height:1.2; }
+  h3 { margin:0 0 6px; font-size:18px; }
+  .sub { color:var(--muted); margin:0 0 26px; }
+  .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:22px; }
+  .tabs button { border:0; background:transparent; border-radius:10px; padding:8px 16px; font:600 14px "Segoe UI", sans-serif; color:var(--muted); cursor:pointer; }
+  .tabs button[aria-selected="true"] { background:var(--ink); color:#fff; }
+  .grid { display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); }
+  .grid[hidden] { display:none; }
+  .card { border:1px solid var(--line); border-radius:18px; padding:22px; background:#fff; display:flex; flex-direction:column; transition:transform .2s, box-shadow .2s; }
+  .card:hover { transform:translateY(-4px); box-shadow:0 18px 40px rgba(125,20,54,.12); }
+  .card p { margin:0 0 20px; color:var(--muted); font-size:15px; }
+  .card q { margin-top:auto; display:block; background:var(--blush); border-left:3px solid var(--cherry); border-radius:8px; padding:10px 12px; font:13.5px Consolas, monospace; quotes:none; }
+  figure { margin:34px 0 0; background:var(--blush); border-radius:22px; padding:18px; }
+  figure img { width:100%; height:auto; display:block; border-radius:12px; }
+  figcaption { color:var(--muted); font-size:14px; text-align:center; margin-top:12px; }
+  ol.steps { padding:0; margin:24px 0; list-style:none; counter-reset:step; display:grid; gap:16px; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); }
+  ol.steps > li { counter-increment:step; border:1px solid var(--line); border-radius:18px; padding:20px; min-width:0; }
+  ol.steps > li::before { content:counter(step); display:grid; place-items:center; width:34px; height:34px; margin-bottom:12px; border-radius:50%; background:var(--cherry); color:#fff; font-weight:700; }
+  .button { display:inline-block; border-radius:999px; padding:11px 20px; text-decoration:none; font-weight:600; font-size:14.5px; }
+  .note { color:var(--muted); font-size:14px; }
+  .code { position:relative; margin:10px 0; max-width:760px; }
+  pre { background:var(--ink); color:#fff4ec; border-radius:12px; padding:14px 84px 14px 16px; overflow-x:auto; margin:0; font:14px/1.5 Consolas, monospace; }
+  .copy { position:absolute; top:8px; right:8px; border:0; border-radius:8px; background:var(--cherry); color:#fff; padding:5px 12px; cursor:pointer; font:600 13px "Segoe UI", sans-serif; }
+  kbd { background:var(--blush); border:1px solid var(--line); border-radius:5px; padding:1px 6px; font:13px Consolas, monospace; }
+  #privacy ul { padding-left:20px; max-width:800px; }
+  .closing { margin:80px auto 0; text-align:center; background:linear-gradient(120deg, var(--deep), var(--cherry)); color:#fff; padding:60px 20px; }
+  .closing h2 { margin:0 0 20px; }
+  footer { padding:26px 24px 40px; color:var(--muted); font-size:14px; text-align:center; }
+  @keyframes rise { from { transform:translateY(520px); } to { transform:translateY(0); } }
+  @keyframes trace { to { stroke-dashoffset:0; } }
+  @keyframes ripple { 0% { opacity:.9; transform:scale(.2); } 100% { opacity:0; transform:scale(1.5); } }
+  @media (max-width:860px) {
+    nav { display:none; } header .wrap { justify-content:space-between; }
+    .stage { height:420px; margin-top:104px; }
+    .rise { width:350px; height:440px; margin-left:-175px; bottom:100px; }
+    .rise svg { width:350px; height:388px; top:20px; }
+    .float { left:24px; right:24px; width:auto; bottom:18px; }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    html { scroll-behavior:auto; }
+    .rise svg, .guides path, .ripple { animation:none; }
+    .guides path { stroke-dashoffset:0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="brand" href="#top"><svg width="24" height="24" viewBox="-20 -20 380 540" aria-hidden="true"><path d="M0 0 L0 430 L104 338 L178 500 L258 464 L184 304 L322 304 Z" fill="#cf2e5b" stroke="#7d1436" stroke-width="30" stroke-linejoin="round"/></svg>cherry</a>
+    <nav><a href="#features">Features</a><a href="#see">See it</a><a href="#install">Install</a><a href="#privacy">Safety and privacy</a></nav>
+    <a class="pill dark" href="https://github.com/pinchara01-ops/cherry-releases/releases/download/v0.12.0/CHERRY-0.12.0-windows.zip">Download</a>
+  </div>
+</header>
+
+<main id="top">
+  <div class="hero">
+    <div class="mono">CHERRY is for <span id="audience">Students</span></div>
+    <h1>Help that sits beside your cursor</h1>
+    <p class="lead">It explains the app in front of you, shows you what to click, teaches with diagrams, and does it for you when you allow it.</p>
+    <div class="actions">
+      <a class="pill cherry" href="https://github.com/pinchara01-ops/cherry-releases/releases/download/v0.12.0/CHERRY-0.12.0-windows.zip">Download for Windows</a>
+      <a class="pill" href="#features">See what it does</a>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="band">
+      <svg class="guides" viewBox="0 0 1440 360" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M-20 330 L330 70 L620 360"/><path d="M120 360 L470 190 L1010 360"/>
+        <path d="M820 360 L1120 60 L1460 320"/><path d="M-20 250 C 300 200, 520 330, 720 120 S 1200 220, 1460 130"/>
+      </svg>
+    </div>
+      <div class="rise" aria-hidden="true">
+        <svg viewBox="0 0 560 620">
+          <defs>
+            <clipPath id="shape"><path d="M0 0 L0 430 L104 338 L178 500 L258 464 L184 304 L322 304 Z"/></clipPath>
+            <linearGradient id="body" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#e23a68"/><stop offset=".55" stop-color="#b11f4c"/><stop offset="1" stop-color="#6d0f2e"/>
+            </linearGradient>
+          </defs>
+          <g class="drift" id="drift">
+            <g fill="none" stroke="#cf2e5b" stroke-width="2.5">
+              <circle class="ripple" cx="248" cy="80" r="34"/>
+              <circle class="ripple two" cx="248" cy="80" r="34"/>
+              <circle class="ripple three" cx="248" cy="80" r="34"/>
+            </g>
+            <g transform="translate(248 80) rotate(14) scale(.86)">
+              <path d="M0 0 L0 430 L104 338 L178 500 L258 464 L184 304 L322 304 Z" transform="translate(20 16)" fill="#7d1436" opacity=".22"/>
+              <path d="M0 0 L0 430 L104 338 L178 500 L258 464 L184 304 L322 304 Z" fill="url(#body)"/>
+              <g clip-path="url(#shape)"><path d="M-60 90 C 40 14, 90 116, 160 40 S 300 0, 420 66" fill="none" stroke="#ff8fab" stroke-width="16" opacity=".9"/><path d="M-60 126 C 40 50, 90 152, 160 76 S 300 36, 420 102" fill="none" stroke="var(--pop)" stroke-width="9" opacity=".9"/><path d="M-60 162 C 40 86, 90 188, 160 112 S 300 72, 420 138" fill="none" stroke="#fff1f4" stroke-width="4" opacity=".9"/><path d="M-60 198 C 40 122, 90 224, 160 148 S 300 108, 420 174" fill="none" stroke="#e8517a" stroke-width="12" opacity=".9"/><path d="M-60 234 C 40 158, 90 260, 160 184 S 300 144, 420 210" fill="none" stroke="#ff8fab" stroke-width="16" opacity=".9"/><path d="M-60 270 C 40 194, 90 296, 160 220 S 300 180, 420 246" fill="none" stroke="var(--pop)" stroke-width="9" opacity=".9"/><path d="M-60 306 C 40 230, 90 332, 160 256 S 300 216, 420 282" fill="none" stroke="#fff1f4" stroke-width="4" opacity=".9"/><path d="M-60 342 C 40 266, 90 368, 160 292 S 300 252, 420 318" fill="none" stroke="#e8517a" stroke-width="12" opacity=".9"/><path d="M-60 378 C 40 302, 90 404, 160 328 S 300 288, 420 354" fill="none" stroke="#ff8fab" stroke-width="16" opacity=".9"/><path d="M-60 414 C 40 338, 90 440, 160 364 S 300 324, 420 390" fill="none" stroke="var(--pop)" stroke-width="9" opacity=".9"/><path d="M-60 450 C 40 374, 90 476, 160 400 S 300 360, 420 426" fill="none" stroke="#fff1f4" stroke-width="4" opacity=".9"/><path d="M-60 486 C 40 410, 90 512, 160 436 S 300 396, 420 462" fill="none" stroke="#e8517a" stroke-width="12" opacity=".9"/><path d="M-60 522 C 40 446, 90 548, 160 472 S 300 432, 420 498" fill="none" stroke="#ff8fab" stroke-width="16" opacity=".9"/><path d="M-60 558 C 40 482, 90 584, 160 508 S 300 468, 420 534" fill="none" stroke="var(--pop)" stroke-width="9" opacity=".9"/><path d="M-60 594 C 40 518, 90 620, 160 544 S 300 504, 420 570" fill="none" stroke="#fff1f4" stroke-width="4" opacity=".9"/>
+                <path d="M0 0 L322 304 L184 304 Z" fill="#fff" opacity=".18"/>
+              </g>
+              <path d="M0 0 L0 430 L104 338 L178 500 L258 464 L184 304 L322 304 Z" fill="none" stroke="#fff" stroke-width="9" stroke-linejoin="round"/>
+            </g>
+          </g>
+        </svg>
+      </div>
+    <div class="float" id="float" aria-live="off"><span class="tag" id="float-tag">Whiteboard</span><p id="float-text">"Teach me unit 2 of this syllabus"</p></div>
+  </div>
+
+  <div class="strip">
+    <div class="mono">Use it beside your Windows apps</div>
+    <ul><li>File Explorer</li><li>DaVinci Resolve</li><li>PDFs</li><li>Browsers</li><li>and more</li></ul>
+    <p class="plug"><strong>Add more tools with MCP.</strong> Connect local or remote Model Context Protocol servers, such as an arXiv research server, in the <strong>MCP Hub</strong> tab.</p>
+  </div>
+
+  <section id="features" class="wrap">
+    <div class="mono">Features</div>
+    <h2>One companion, one conversation</h2>
+    <p class="sub">Ask, follow the pointer, or let it take over. It keeps track of what you are doing.</p>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" aria-selected="true" aria-controls="panel-learn">Learn</button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="panel-do">Get things done</button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="panel-together">Study together</button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="panel-organise">Stay organised</button>
+      <button type="button" role="tab" aria-selected="false" aria-controls="panel-control">Stay in control</button>
+    </div>
+    <div class="grid" role="tabpanel" id="panel-learn"><article class="card"><h3>Teaches on a whiteboard</h3><p>Flowcharts, mind maps, timelines and charts beside your page, one idea at a time.</p><q>Teach me unit 2, draw it</q></article><article class="card"><h3>Draws on your screen</h3><p>Boxes, circles and arrows on the line or button being explained.</p><q>Circle the search box</q></article><article class="card"><h3>Remembers</h3><p>Come back tomorrow and pick up the same topic.</p><q>What were we doing yesterday?</q></article></div><div class="grid" role="tabpanel" id="panel-do" hidden><article class="card"><h3>Talk to it</h3><p>Hold both Ctrl keys, ask, and hear the answer. Needs your own ElevenLabs key.</p><q>What is on this screen?</q></article><article class="card"><h3>Learns your routine</h3><p>Repeat a task three times, save it as a skill, and replay it without the model.</p><q>Run log my hours</q></article><article class="card"><h3>Compares windows</h3><p>After your yes, it reads another open window without switching to it.</p><q>Compare this with my notes</q></article><article class="card"><h3>Shows you where</h3><p>The pointer glides to the control you need. Click it and ask for the next step.</p><q>How do I create a folder here?</q></article><article class="card"><h3>Does it for you</h3><p>With your permission it clicks and types, checking the screen after each step.</p><q>Create a folder named notes</q></article><article class="card"><h3>Uses your tools</h3><p>Connect Model Context Protocol (MCP) servers and call them in the same conversation.</p><q>Find this paper on arXiv</q></article></div><div class="grid" role="tabpanel" id="panel-together" hidden><article class="card"><h3>Study room</h3><p>Classmates on your Wi-Fi open a private link and watch your whiteboard and highlights.</p><q>Open study room</q></article><article class="card"><h3>Ghost hands</h3><p>Allow it for ten minutes and they point and sketch on your screen. They can never click.</p><q>Allow ghost hands</q></article><article class="card"><h3>Live portals</h3><p>Mirror part of one window into a floating view, and share it while you work.</p><q>New live portal</q></article></div><div class="grid" role="tabpanel" id="panel-organise" hidden><article class="card"><h3>Gravity shelf</h3><p>Drop text, links and snips on a shelf, then sweep them into a report and a diagram.</p><q>Sweep into a report</q></article><article class="card"><h3>Sticky notes</h3><p>Movable notes and reminders that stay until you delete them.</p><q>Remind me in 25 minutes</q></article><article class="card"><h3>Flow shield</h3><p>During steady work, screen edges frost and CHERRY holds its interruptions.</p><q>Flow shield</q></article></div><div class="grid" role="tabpanel" id="panel-control" hidden><article class="card"><h3>Asks first</h3><p>One yes per task, and a separate one before actions that look like deleting, sending or paying.</p><q>May CHERRY act on screen?</q></article><article class="card"><h3>Stops when you say</h3><p>Press Stop or Esc, or move the mouse while it is driving.</p><q>Paused because you moved the mouse</q></article><article class="card"><h3>Your model, your key</h3><p>Bring your own Anthropic or OpenAI key, or use a local Ollama model.</p><q>Models, then Connect model</q></article></div>
+  </section>
+
+  <section id="see" class="wrap">
+    <div class="mono">See it</div>
+    <h2>Your page on the left, the lesson on the right</h2>
+    <figure>
+      <img src="assets/lesson-map.jpg" alt="A syllabus PDF with one unit boxed and a concept map of that unit in CHERRY's whiteboard panel" width="1920" height="1020" loading="lazy">
+      <figcaption>"Teach me unit 2": CHERRY boxes the line on the page and maps the topic beside it.</figcaption>
+    </figure>
+    <figure>
+      <img src="assets/lesson-chart.jpg" alt="A bar chart of marks per unit in CHERRY's whiteboard panel beside the syllabus" width="1920" height="1020" loading="lazy">
+      <figcaption>"Chart the marks per unit", drawn from the numbers on the page.</figcaption>
+    </figure>
+  </section>
+
+    <section id="install" class="wrap">
+      <h2>Install</h2>
+      <ol class="steps">
+        <li>
+          <h3>Download</h3>
+          <p><a class="button" href="https://github.com/pinchara01-ops/cherry-releases/releases/download/v0.12.0/CHERRY-0.12.0-windows.zip">Download CHERRY 0.12.0 for Windows</a></p>
+          <p class="note">Zip file, about 76 MB. <a href="https://github.com/pinchara01-ops/cherry-releases/releases/tag/v0.12.0">Release notes and checksum</a>.</p>
+        </li>
+        <li>
+          <h3>Unzip and run</h3>
+          <p>Extract the whole folder, then open <kbd>CHERRY.exe</kbd>. Keep the other files next to it. The preview is not code-signed, so Windows SmartScreen may warn you. Continue only if you downloaded it from this page and trust it.</p>
+        </li>
+        <li>
+          <h3>Connect a model</h3>
+          <p>Open the <strong>Models</strong> tab and connect Anthropic or OpenAI with your own API key, or a local Ollama model. Cloud usage is billed to your account by the provider. This preview has been tested with Anthropic Claude; OpenAI and Ollama are less tested.</p>
+        </li>
+        <li>
+          <h3>Ask</h3>
+          <p>Open any app, press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd>, and type. Try "give me a quick tour of this window".</p>
+        </li>
+      </ol>
+      <h3>Run from source</h3>
+      <p>For developers with access to the source code. Needs Python 3.11 or later. Run these inside the project folder, in PowerShell.</p>
+      <div class="code"><pre>py -3.11 -m venv .venv</pre><button class="copy" type="button">Copy</button></div>
+      <div class="code"><pre>.\.venv\Scripts\python.exe -m pip install -e ".[dev]"</pre><button class="copy" type="button">Copy</button></div>
+      <div class="code"><pre>.\.venv\Scripts\python.exe -m cherry</pre><button class="copy" type="button">Copy</button></div>
+    </section>
+
+    <section id="privacy" class="wrap">
+      <h2>Safety and privacy</h2>
+      <ul>
+        <li>When you ask something, a screenshot of the active window and the names of its controls go to the model provider you chose. Untick <strong>Include window screenshot</strong> to stop sending the image; control names are still sent.</li>
+        <li>CHERRY asks before it acts, asks again before actions that look like deleting, sending or paying, and stops when you press <strong>Stop</strong> or <kbd>Esc</kbd>, or move the mouse while it is driving. This detection is best effort, so watch what it does and do not rely on it for anything important.</li>
+        <li>API keys are stored in Windows Credential Manager.</li>
+        <li>With voice, your recordings and the spoken replies go to ElevenLabs.</li>
+        <li>A study room is off until you open it. People on your network with the link can see what you share; the connection is not encrypted.</li>
+        <li>Memory is saved unencrypted on your computer and is sent with your requests. You can view and delete it from the <strong>Memory</strong> button.</li>
+        <li>MCP servers you add run with your Windows account's permissions. Add only ones you trust.</li>
+        <li>The whiteboard reads only what is visible on screen, and AI explanations can be wrong.</li>
+      </ul>
+    </section>
+
+  <div class="closing">
+    <h2>Put a little help beside your cursor</h2>
+    <a class="pill" href="https://github.com/pinchara01-ops/cherry-releases/releases/download/v0.12.0/CHERRY-0.12.0-windows.zip">Download CHERRY for Windows</a>
+  </div>
+</main>
+
+<footer>CHERRY is an early preview for Windows 10 (2004 or later) and Windows 11. Screenshots show a sample syllabus made for testing.<!--BUILD--></footer>
+
+<script>
+  const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const accent = new URLSearchParams(location.search).get("accent");
+  if (accent === "leaf") document.documentElement.dataset.accent = "leaf";
+
+  function swap(element, change) {
+    element.classList.add("out");
+    setTimeout(() => { change(); element.classList.remove("out"); }, 320);
+  }
+  const audiences = ["Students", "New editors", "Busy people", "Curious clickers"];
+  const examples = [
+    ["Whiteboard", "\"Teach me unit 2 of this syllabus\""],
+    ["Pointing", "\"Where do I click to import this?\""],
+    ["Doing", "\"Create a folder named notes for me\""],
+    ["Drawing", "\"Give me a tour of this window\""],
+  ];
+  let turn = 0;
+  if (!still) {
+    setInterval(() => {
+      turn += 1;
+      const audience = document.getElementById("audience");
+      swap(audience, () => { audience.textContent = audiences[turn % audiences.length]; });
+      swap(document.getElementById("float"), () => {
+        const [tag, text] = examples[turn % examples.length];
+        document.getElementById("float-tag").textContent = tag;
+        document.getElementById("float-text").textContent = text;
+      });
+    }, 3200);
+    // The big cursor leans toward the visitor's own pointer.
+    addEventListener("pointermove", (event) => {
+      const x = (event.clientX / innerWidth - 0.5) * 26;
+      const y = (event.clientY / innerHeight - 0.5) * 14;
+      document.getElementById("drift").style.transform = `translate(${x}px, ${y}px)`;
+    });
+  }
+  document.querySelectorAll('[role="tab"]').forEach((tab) => {
+    tab.addEventListener("click", () => {
+      document.querySelectorAll('[role="tab"]').forEach((other) => {
+        const chosen = other === tab;
+        other.setAttribute("aria-selected", String(chosen));
+        document.getElementById(other.getAttribute("aria-controls")).hidden = !chosen;
+      });
+    });
+  });
+  document.querySelectorAll(".copy").forEach((button) => {
+    button.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(button.previousElementSibling.textContent);
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Select it";
+      }
+      setTimeout(() => { button.textContent = "Copy"; }, 1500);
+    });
+  });
+</script>
+</body>
+</html>

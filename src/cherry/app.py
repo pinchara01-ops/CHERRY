@@ -7,6 +7,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from cherry.desktop.hotkeys import WindowsGlobalHotkey
 from cherry.files.access import SharedFolders
 from cherry.integrations.registry import McpRegistry
+from cherry.observability.telemetry import Telemetry
 from cherry.providers.registry import ProviderRegistry
 from cherry.providers.voice_settings import VoiceSettings
 from cherry.runtime.memory import PersistentMemory
@@ -57,8 +58,10 @@ def run() -> int:
         Notebook.persistent(),
         SkillBook.persistent(),
         ShelfStore.persistent(),
+        Telemetry.persistent(),
     )
     application.aboutToQuit.connect(window.room.stop)
+    application.aboutToQuit.connect(window.dashboard.stop)
     window.pill.summon()
     hotkey = WindowsGlobalHotkey(application, window.summon_cursor_palette)
     hotkey_registered = hotkey.register()
