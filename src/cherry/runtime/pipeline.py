@@ -23,7 +23,7 @@ from cherry.core.tools import (
     ToolExecutionRecord,
 )
 from cherry.desktop.environment import DesktopEnvironment
-from cherry.runtime import desktop_tools, safety
+from cherry.runtime import attachments, desktop_tools, safety
 from cherry.runtime.context import system_prompt, user_message
 from cherry.runtime.drawing import resolve_shapes
 from cherry.runtime.memory import Exchange, Memory, TaskState, TaskStatus
@@ -164,9 +164,12 @@ class TurnPipeline:
         self.maximum_steps = maximum_steps
         self.stop_requested = stop_requested or threading.Event()
 
-    async def run(self, request: str) -> TurnResult:
+    async def run(
+        self, request: str, attached: Sequence[attachments.Attachment] = ()
+    ) -> TurnResult:
         """Run one turn. Setting `stop_requested` from any thread ends it promptly."""
 
+        self._attached = tuple(attached)
         turn = asyncio.create_task(self._turn(request))
         while not turn.done():
             await asyncio.wait({turn}, timeout=STOP_POLL_SECONDS)
@@ -199,7 +202,13 @@ class TurnPipeline:
             self.progress("Thinking...")
             turn = await session.start(
                 system_prompt(self.screen_permission),
-                user_message(task, observation, request, self.memory.recall()),
+                user_message(
+                    task,
+                    observation,
+                    request,
+                    self.memory.recall(),
+                    attachments.describe(self._attached),
+                ),
                 tools,
                 observation.image,
                 self.memory.history(),
@@ -545,6 +554,8 @@ class TurnPipeline:
         board: str | None = None,
     ) -> None:
         notes = []
+        if self._attached:
+            notes.append(f"attached: {', '.join(item.name for item in self._attached)}")
         done = [record.name for record in records if not record.blocked]
         if done:
             notes.append(f"tools used: {', '.join(done)}")

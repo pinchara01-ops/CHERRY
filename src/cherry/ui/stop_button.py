@@ -27,12 +27,41 @@ class StopButton(QPushButton):
             "QPushButton:hover { background: #a82346; }"
         )
         self.setFixedSize(180, 40)
+        self._press: QPoint | None = None
+        self._moved_to: QPoint | None = None
+        self._dragging = False
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        self._press = event.globalPosition().toPoint()
+        self._dragging = False
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._press is not None:
+            here = event.globalPosition().toPoint()
+            if self._dragging or (here - self._press).manhattanLength() >= 6:
+                self._dragging = True
+                self.move(self.pos() + here - self._press)
+                self._moved_to = self.pos()
+                self._press = here
+                return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        self._press = None
+        if self._dragging:
+            self._dragging = False
+            self.setDown(False)  # Dropping it is not a click.
+            return
+        super().mouseReleaseEvent(event)
 
     def summon(self) -> None:
         """Bottom centre of the screen the user's pointer is on."""
 
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
-        if screen:
+        if self._moved_to is not None:
+            self.move(self._moved_to)
+        elif screen:
             bounds = screen.availableGeometry()
             self.move(
                 QPoint(

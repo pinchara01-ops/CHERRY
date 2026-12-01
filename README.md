@@ -27,6 +27,14 @@ The one setting is **CHERRY may act on screen: Ask first / Never**.
 ## Features
 
 - Cursor palette summoned with `Ctrl+Alt+Space`
+- **Voice:** add an ElevenLabs key in the **Voice** tab, hold both `Ctrl` keys (or another
+  shortcut you choose), ask, and release. CHERRY answers aloud; Esc, Stop or talking again
+  silences it. Say "stop" to cancel. Action approvals are still clicks
+- A floating **pill** at the screen edge: drag it anywhere (it stays there), hover for talk,
+  type, stop and open, and drop text files, selected text or a folder onto it. Dropped items
+  go with your next question; a dropped folder asks before it is shared
+- Written instructions appear in a scrollable, movable panel in the corner farthest from the
+  control to click, with only a short tag at the control, so menus stay visible
 - On-screen highlights, circles and arrows: ask CHERRY to highlight something or give a tour
 - A **whiteboard** beside your page: ask "teach me unit 2" or "draw this as a flowchart".
   It draws flowcharts, mind maps, timelines, bar and line charts, and **Next** continues the
@@ -40,6 +48,10 @@ The one setting is **CHERRY may act on screen: Ask first / Never**.
 - CHERRY's own windows are excluded from the screenshots it sends
 - Cloud-model onboarding with API keys stored in Windows Credential Manager
 - Push-to-talk recording and OpenAI transcription
+- **Files:** share folders in the **Files** tab and CHERRY searches names and text in them
+  and their subfolders without clicking, reads text and code files, outlines Python files
+  and can open Explorer at a result. Read-only; hidden and secret-looking files, links out
+  of a shared folder and cloud-only files are not read
 - Local stdio and remote Streamable HTTP MCP servers, matched per application
 - Secure bearer-token storage for remote MCP servers
 
@@ -130,8 +142,8 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
 
 ## Current limits
 
-- Push-to-talk transcription needs an OpenAI provider; typed requests work with every
-  provider.
+- Voice needs an ElevenLabs key (an OpenAI provider also works for speech input only).
+  Replies are spoken after they are complete, not while they are being written.
 - OAuth browser handshakes are not automatic. Remote MCP bearer tokens are supported.
 - Detection of risky clicks is best effort; see Safety.
 - Memory is a recent-history list, not a search over everything you have ever asked.

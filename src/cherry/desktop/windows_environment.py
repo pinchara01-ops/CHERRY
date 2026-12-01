@@ -52,7 +52,7 @@ def window_bounds(window: ActiveWindow) -> Rect:
     )
 
 
-def _process_at(x: int, y: int) -> int:
+def process_at(x: int, y: int) -> int:
     """Process that would receive a click here. Click-through overlays are skipped."""
 
     user32 = ctypes.WinDLL("user32")
@@ -150,7 +150,7 @@ class WindowsDesktop:
         self.automation.move_cursor(x, y)
 
     def click(self, x: int, y: int, button: str, count: int) -> None:
-        if _process_at(x, y) == os.getpid():
+        if process_at(x, y) == os.getpid():
             raise RuntimeError(
                 "Nothing was clicked: one of CHERRY's own windows covers that spot."
             )

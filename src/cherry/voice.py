@@ -65,6 +65,18 @@ class VoiceRecorder(QObject):
         if self.recorder and self.is_recording:
             self.recorder.stop()
 
+    def cancel(self) -> None:
+        """Stop and throw the recording away."""
+
+        self.was_recording = False
+        if self.recorder:
+            self.recorder.stop()
+        if self.output_path:
+            try:
+                self.output_path.unlink(missing_ok=True)
+            except OSError:
+                pass  # The recorder may still be closing it.
+
     def _state_changed(self, state: QMediaRecorder.RecorderState) -> None:
         if (
             state is QMediaRecorder.RecorderState.StoppedState

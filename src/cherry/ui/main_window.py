@@ -30,14 +30,19 @@ from cherry.core.models import ScreenPermission
 from cherry.desktop.annotations import AnnotationOverlay
 from cherry.desktop.capture import exclude_from_capture, set_visible_in_recordings
 from cherry.desktop.overlay import CursorCompanionOverlay, to_logical
+from cherry.desktop.push_to_talk import LABELS, HoldToTalk, TalkEvent
 from cherry.desktop.windows import ActiveWindow, get_active_window
-from cherry.desktop.windows_environment import WindowsDesktop
+from cherry.desktop.windows_environment import WindowsDesktop, process_at
+from cherry.files.access import SharedFolders
 from cherry.integrations.client import McpProbeResult, probe_server_safely
 from cherry.integrations.registry import McpRegistry
 from cherry.providers.client import ProviderProbeResult, probe_provider
+from cherry.providers.elevenlabs import ElevenLabs
 from cherry.providers.models import ProviderKind
 from cherry.providers.registry import ProviderRegistry
 from cherry.providers.transcription import transcribe_audio
+from cherry.providers.voice_settings import VoiceSettings
+from cherry.runtime.attachments import Attachment, attach_file, attach_text
 from cherry.runtime.companion import CompanionRuntime
 from cherry.runtime.memory import ConversationMemory
 from cherry.runtime.pipeline import ConsentRequest, TurnResult, TurnStatus
@@ -45,13 +50,19 @@ from cherry.runtime.point_watch import PointState, PointWatcher
 from cherry.ui.add_provider_dialog import AddProviderDialog
 from cherry.ui.add_server_dialog import AddServerDialog
 from cherry.ui.cursor_palette import CursorPalette
+from cherry.ui.files_tab import FilesTab
+from cherry.ui.instruction_panel import InstructionPanel
 from cherry.ui.memory_dialog import MemoryDialog
+from cherry.ui.pill import CherryPill, PillState
+from cherry.ui.speaker import Speaker
 from cherry.ui.stop_button import StopButton
+from cherry.ui.voice_tab import VoiceTab
 from cherry.ui.whiteboard import Whiteboard
 from cherry.voice import VoiceRecorder
 
 CONSENT_TIMEOUT_SECONDS = 120
 DRAWING_SECONDS = 25
+SPOKEN_STOPS = {"stop", "cancel", "stop it", "be quiet", "quiet"}
 
 
 class ProbeSignals(QObject):
@@ -84,6 +95,9 @@ class CherryMainWindow(QMainWindow):
         registry: McpRegistry,
         provider_registry: ProviderRegistry | None = None,
         memory: ConversationMemory | None = None,
+        voice: VoiceSettings | None = None,
+        folders: SharedFolders | None = None,
+        pill_store: Path | None = None,
     ) -> None:
         super().__init__()
         self.registry = registry
@@ -120,6 +134,7 @@ class CherryMainWindow(QMainWindow):
         self._include_screenshot = True
         self.desktop = WindowsDesktop(include_screenshot=lambda: self._include_screenshot)
         self.memory = memory or ConversationMemory()
+        self.folders = folders or SharedFolders()
         self.runtime = CompanionRuntime(
             self.provider_registry,
             self.registry,
@@ -127,11 +142,30 @@ class CherryMainWindow(QMainWindow):
             consent=self._request_consent,
             progress=self.agent_signals.progress.emit,
             memory=self.memory,
+            folders=self.folders,
         )
         self.voice_recorder = VoiceRecorder(self)
         self.voice_recorder.recording_started.connect(self._voice_recording_started)
         self.voice_recorder.recording_finished.connect(self._voice_recording_finished)
         self.voice_recorder.error.connect(self._transcription_failed)
+        self.voice_settings = voice or VoiceSettings()
+        self.speaker = Speaker(self.voice_settings, self)
+        self.speaker.speaking_changed.connect(self._speaking_changed)
+        self.speaker.failed.connect(self._voice_problem)
+        self.hold_to_talk = HoldToTalk(self.voice_settings.shortcut)
+        self.instructions = InstructionPanel()
+        # Whether this conversation is being spoken, so follow-ups are spoken too.
+        self._spoken = False
+        self._tag_dismissed = False
+        # Dropped items waiting to go with the next request.
+        self.attached: list[Attachment] = []
+        self.pill = CherryPill(pill_store)
+        self.pill.talk_requested.connect(self._toggle_voice_recording)
+        self.pill.type_requested.connect(self.summon_cursor_palette)
+        self.pill.stop_requested.connect(self.stop_cherry)
+        self.pill.open_requested.connect(self._restore_window)
+        self.pill.files_dropped.connect(self.receive_files)
+        self.pill.text_dropped.connect(self.receive_text)
 
         self.setWindowTitle("CHERRY")
         self.resize(920, 620)
@@ -140,6 +174,12 @@ class CherryMainWindow(QMainWindow):
         tabs = QTabWidget()
         tabs.addTab(self._build_companion_tab(), "Companion")
         tabs.addTab(self._build_models_tab(), "Models")
+        self.voice_tab = VoiceTab(self.voice_settings)
+        self.voice_tab.changed.connect(self._voice_preferences_changed)
+        self.voice_tab.test_requested.connect(self.speaker.say)
+        tabs.addTab(self.voice_tab, "Voice")
+        self.files_tab = FilesTab(self.folders)
+        tabs.addTab(self.files_tab, "Files")
         tabs.addTab(self._build_mcp_tab(), "MCP Hub")
         self.setCentralWidget(tabs)
 
@@ -151,6 +191,9 @@ class CherryMainWindow(QMainWindow):
         self.point_timer = QTimer(self)
         self.point_timer.timeout.connect(self._poll_pointed_control)
         self.point_timer.start(50)
+        self.talk_timer = QTimer(self)
+        self.talk_timer.timeout.connect(self._poll_hold_to_talk)
+        self.talk_timer.start(30)
         self._refresh_active_window()
         self._refresh_provider_table()
         self._refresh_server_table()
@@ -219,7 +262,7 @@ class CherryMainWindow(QMainWindow):
         self.run_button.clicked.connect(self._run_prompt)
         self.voice_button = QPushButton("Start voice")
         self.voice_button.setToolTip(
-            "Click to start, then click again to stop and transcribe with OpenAI."
+            "Click to start, then click again to stop. Or hold the shortcut set in the Voice tab."
         )
         self.voice_button.clicked.connect(self._toggle_voice_recording)
         test_cursor_button = QPushButton("Test cursor companion")
@@ -401,7 +444,7 @@ class CherryMainWindow(QMainWindow):
             return
         self.start_turn(prompt, from_window=True)
 
-    def start_turn(self, prompt: str, *, from_window: bool) -> None:
+    def start_turn(self, prompt: str, *, from_window: bool, spoken: bool = False) -> None:
         """Every trigger (typed, palette, voice, click) is the same kind of turn."""
 
         if self.agent_running:
@@ -412,12 +455,16 @@ class CherryMainWindow(QMainWindow):
             QMessageBox.warning(self, "Model connection", problem)
             return
         self._clear_pointer()
+        self.speaker.stop()
+        self._spoken = spoken
         permission = ScreenPermission(self.permission_input.currentData())
         self.agent_running = True
         self._requested_from_window = from_window
         # A new event per turn, so an earlier Stop can never cancel this one.
         self._stop_requested = threading.Event()
         self.stop_button.summon()
+        self.pill.set_state(PillState.THINKING)
+        attached, self.attached = tuple(self.attached), []
         self.run_button.setEnabled(False)
         self.response_view.clear()
         self.status_label.setText("Looking at the screen...")
@@ -425,7 +472,7 @@ class CherryMainWindow(QMainWindow):
         self.hide()
         thread = threading.Thread(
             target=self._agent_worker,
-            args=(prompt, permission, self._stop_requested),
+            args=(prompt, permission, self._stop_requested, attached),
             daemon=True,
             name="cherry-turn",
         )
@@ -459,6 +506,7 @@ class CherryMainWindow(QMainWindow):
     def stop_cherry(self) -> None:
         """Stop the running turn, or dismiss the hint CHERRY is showing."""
 
+        self.speaker.stop()
         if self.agent_running:
             self._stop_requested.set()
             self.status_label.setText("Stopping...")
@@ -474,44 +522,131 @@ class CherryMainWindow(QMainWindow):
         if self.agent_running:
             return
         self.runtime.new_task()
+        self.attached.clear()
         self._clear_pointer()
         self.whiteboard.hide()
         self.response_view.clear()
         self.status_label.setText("Started a new task.")
 
+    def receive_files(self, paths: list[str]) -> None:
+        """Files are attached to the next question; a folder is offered for sharing."""
+
+        problems: list[str] = []
+        for path in map(Path, paths):
+            if path.is_dir():
+                self._offer_folder(path)
+                continue
+            try:
+                self._attach(attach_file(path))
+            except (OSError, ValueError) as error:
+                problems.append(str(error))
+        if problems:
+            self._notice(" ".join(problems), seconds=8)
+
+    def receive_text(self, text: str) -> None:
+        attachment = attach_text(text)
+        if attachment:
+            self._attach(attachment)
+
+    def _attach(self, attachment: Attachment) -> None:
+        self.attached = [*self.attached, attachment][-5:]
+        names = ", ".join(item.name for item in self.attached)
+        self._notice(f"Attached: {names}. Now type or say your question.", seconds=7)
+
+    def _offer_folder(self, folder: Path) -> None:
+        answer = QMessageBox.question(
+            None,
+            "Share a folder",
+            f"Let CHERRY search and read files in this folder and its subfolders?\n\n{folder}\n\n"
+            "What it reads is sent to your model provider.",
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.files_tab.add(folder)
+            self._notice(f"CHERRY can now search {folder.name}.")
+
     def _toggle_voice_recording(self) -> None:
-        if self.agent_running:
-            return
         if self.voice_recorder.is_recording:
             self.voice_recorder.stop()
-        else:
+            return
+        self.speaker.stop()
+        if not self._transcriber():
+            self._notice("Add your ElevenLabs key in CHERRY's Voice tab to talk.")
+        elif not self.agent_running:
             self.voice_recorder.start()
+
+    def _poll_hold_to_talk(self) -> None:
+        if self.speaker.speaking and self.desktop.automation.escape_pressed():
+            self.speaker.stop()
+        event = self.hold_to_talk.poll()
+        if event is TalkEvent.START:
+            self.speaker.stop()  # talking over CHERRY silences it at once
+            if not self._transcriber():
+                self._notice("Add your ElevenLabs key in CHERRY's Voice tab to talk.")
+                return
+            if not self.voice_recorder.is_recording:
+                self.voice_recorder.start()
+        elif event is TalkEvent.SEND:
+            if self.voice_recorder.is_recording:
+                self.voice_recorder.stop()
+        elif event is TalkEvent.CANCEL and self.voice_recorder.is_recording:
+            self.voice_recorder.cancel()
+            self.pill.set_state(PillState.IDLE)
+            self.voice_button.setText("Start voice")
+            self.overlay.hide()
+
+    def _transcriber(self):
+        """A function that turns a recording into text, or None if voice is not set up."""
+
+        key = self.voice_settings.api_key
+        if key:
+            return ElevenLabs(key).transcribe
+        provider_id = self.provider_input.currentData()
+        provider = self.provider_registry.get(provider_id) if provider_id else None
+        if provider and provider.kind is ProviderKind.OPENAI:
+            api_key = self.provider_registry.get_api_key(provider.id)
+            return lambda path: transcribe_audio(provider, api_key, path)
+        return None
+
+    def _notice(self, message: str, seconds: int = 5) -> None:
+        """A short message above the bottom of the screen, never over the work."""
+
+        self.status_label.setText(message)
+        screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
+        if not screen:
+            return
+        area = screen.availableGeometry()
+        self.overlay.caption(QPoint(area.center().x(), area.bottom() - 76), message)
+        QTimer.singleShot(seconds * 1000, lambda: self._dismiss_notice(message))
+
+    def _dismiss_notice(self, message: str) -> None:
+        if self.overlay.label == message:
+            self.overlay.hide()
 
     def _voice_recording_started(self) -> None:
         self.voice_button.setText("Stop & transcribe")
-        self.status_label.setText("Listening... click again when you are done.")
+        self.pill.set_state(PillState.LISTENING)
+        self._notice("Listening... release the keys to send.", seconds=60)
 
     def _voice_recording_finished(self, audio_path: str) -> None:
-        provider_id = self.provider_input.currentData()
-        provider = self.provider_registry.get(provider_id) if provider_id else None
-        if not provider:
+        transcribe = self._transcriber()
+        if not transcribe:
             Path(audio_path).unlink(missing_ok=True)
-            self._transcription_failed("Connect and select an OpenAI model first.")
+            self._transcription_failed("Add your ElevenLabs key in the Voice tab first.")
             return
         self.voice_button.setEnabled(False)
-        self.status_label.setText("Transcribing your request...")
-        api_key = self.provider_registry.get_api_key(provider.id)
+        self.pill.set_state(PillState.THINKING)
+        self._notice("Writing down what you said...", seconds=60)
         thread = threading.Thread(
             target=self._transcription_worker,
-            args=(provider, api_key, Path(audio_path)),
+            args=(transcribe, Path(audio_path)),
             daemon=True,
             name="cherry-transcription",
         )
         thread.start()
 
-    def _transcription_worker(self, provider, api_key, audio_path: Path) -> None:
+    def _transcription_worker(self, transcribe, audio_path: Path) -> None:
         try:
-            text = asyncio.run(transcribe_audio(provider, api_key, audio_path))
+            text = asyncio.run(transcribe(audio_path))
         except Exception as error:
             self.agent_signals.transcription_failed.emit(
                 str(error) or type(error).__name__
@@ -524,20 +659,48 @@ class CherryMainWindow(QMainWindow):
     def _transcription_finished(self, text: str) -> None:
         self.voice_button.setEnabled(True)
         self.voice_button.setText("Start voice")
+        self.pill.set_state(PillState.THINKING if self.agent_running else PillState.IDLE)
+        self.overlay.hide()
+        if text.strip(" .!,").casefold() in SPOKEN_STOPS:
+            self.stop_cherry()
+            return
+        if self.agent_running:
+            self._notice("Still working on the last request. Say stop to cancel it.")
+            return
         self.prompt_input.setPlainText(text)
-        self.status_label.setText("Voice request transcribed. Starting CHERRY...")
-        self._run_prompt()
+        self.start_turn(text, from_window=self.isVisible(), spoken=True)
 
     def _transcription_failed(self, error: str) -> None:
         self.voice_button.setEnabled(True)
         self.voice_button.setText("Start voice")
-        self.status_label.setText(f"Voice input failed: {error}")
+        self.pill.set_state(PillState.IDLE)
+        self._notice(f"Voice input failed: {error}", seconds=8)
+
+    def _voice_problem(self, error: str) -> None:
+        self._notice(f"Could not speak: {error}", seconds=8)
+
+    def _speaking_changed(self, speaking: bool) -> None:
+        if self.agent_running:
+            return
+        self.pill.set_state(PillState.SPEAKING if speaking else PillState.IDLE)
+        if speaking:
+            self.stop_button.summon()
+        elif not self.point_watcher and not self.drawing:
+            self.stop_button.hide()
+
+    def _voice_preferences_changed(self) -> None:
+        self.hold_to_talk = HoldToTalk(self.voice_settings.shortcut)
+        self.status_label.setText(f"Hold to talk: {LABELS[self.voice_settings.shortcut]}.")
 
     def _agent_worker(
-        self, prompt: str, permission: ScreenPermission, stop: threading.Event
+        self,
+        prompt: str,
+        permission: ScreenPermission,
+        stop: threading.Event,
+        attached: tuple[Attachment, ...],
     ) -> None:
         try:
-            result = asyncio.run(self.runtime.run(prompt, permission, stop))
+            result = asyncio.run(self.runtime.run(prompt, permission, stop, attached))
         except Exception as error:
             self.agent_signals.failed.emit(str(error) or type(error).__name__)
             return
@@ -604,7 +767,7 @@ class CherryMainWindow(QMainWindow):
 
     def _next_lesson_step(self) -> None:
         if not self.agent_running:
-            self.start_turn("next", from_window=False)
+            self.start_turn("next", from_window=False, spoken=self._spoken)
 
     def _show_caption(self, text: str) -> None:
         """Sit just above the Stop button, away from the drawings."""
@@ -630,13 +793,17 @@ class CherryMainWindow(QMainWindow):
             self.annotations.show()
         expired = time.monotonic() > self._drawing_deadline
         if automation.escape_pressed():
-            self._clear_pointer()  # Esc dismisses everything CHERRY is showing
+            self._clear_marks()  # Esc removes the marks; the instructions stay readable
             return
         if expired:
             self._clear_drawing()
             return
         # With a pointer waiting, its watcher owns the click.
-        if not self.point_watcher and automation.left_button_pressed():
+        if (
+            not self.point_watcher
+            and automation.left_button_pressed()
+            and not self._over_cherry()
+        ):
             self._clear_drawing()
 
     def _clear_drawing(self) -> None:
@@ -653,12 +820,13 @@ class CherryMainWindow(QMainWindow):
             return
         automation = self.desktop.automation
         if automation.escape_pressed():
-            self._clear_pointer()
+            self._clear_marks()
             return
         active = get_active_window()
+        pressed = automation.left_button_pressed()
         state = watcher.update(
             active.handle if active else None,
-            automation.left_button_pressed(),
+            pressed,
             automation.cursor_position(),
         )
         if state is PointState.HIDDEN:
@@ -666,6 +834,7 @@ class CherryMainWindow(QMainWindow):
             return
         if state is PointState.CLICKED:
             label = watcher.point.label
+            spoken = self._spoken
             self._clear_pointer()
             self.status_label.setText("Click noticed. Looking at the new screen...")
             QTimer.singleShot(
@@ -673,36 +842,53 @@ class CherryMainWindow(QMainWindow):
                 lambda: self.start_turn(
                     f"I clicked the control you pointed at ({label}). What next?",
                     from_window=False,
+                    spoken=spoken,
                 ),
             )
             return
-        if not self.overlay.isVisible():
-            self.overlay.point_to(
+        if pressed and not self._over_cherry():
+            # The user is opening something else: get out of its way.
+            self._tag_dismissed = True
+            self.overlay.hide()
+            self.annotations.clear()
+            self.drawing = None
+            return
+        if not self.overlay.isVisible() and not self._tag_dismissed:
+            self.overlay.tag(
                 to_logical(watcher.point.x, watcher.point.y), watcher.point.label
             )
 
-    def _clear_pointer(self) -> None:
+    def _over_cherry(self) -> bool:
+        """Whether the pointer is on one of CHERRY's own clickable windows."""
+
+        try:
+            return process_at(*self.desktop.automation.cursor_position()) == os.getpid()
+        except OSError:
+            return False
+
+    def _clear_marks(self) -> None:
+        """Remove everything drawn on the app, keeping the written instructions."""
+
         self.point_watcher = None
         self.drawing = None
         self.annotations.clear()
         self.overlay.hide()
-        if not self.agent_running:
+        if not self.agent_running and not self.speaker.speaking:
             self.stop_button.hide()
+
+    def _clear_pointer(self) -> None:
+        self._clear_marks()
+        self.instructions.hide()
 
     def _agent_progress(self, message: str) -> None:
         self.status_label.setText(message)
         if self.agent_running and not self.isVisible():
-            self.overlay.point_to(to_logical(*self._cursor_or_default()), message)
-
-    def _cursor_or_default(self) -> tuple[int, int]:
-        try:
-            return self.desktop.automation.cursor_position()
-        except OSError:
-            position = QCursor.pos()
-            return position.x(), position.y()
+            # Bottom of the screen: a bubble at the pointer would cover open menus.
+            self._show_caption(message)
 
     def _agent_finished(self, result: TurnResult) -> None:
         self.agent_running = False
+        self.pill.set_state(PillState.IDLE)
         self.stop_button.hide()
         self.run_button.setEnabled(True)
         lines = [result.text]
@@ -725,44 +911,41 @@ class CherryMainWindow(QMainWindow):
                 TurnStatus.STEP_LIMIT: "Step limit reached. Say continue to resume.",
             }[result.status]
         )
+        self.overlay.hide()
+        self._tag_dismissed = False
+        if self.voice_settings.should_speak(self._spoken):
+            self.speaker.say(result.text)
         point = result.point
         drawn = bool(result.shapes and result.area)
         if drawn:
             self._show_drawing(result)
         if result.board:
             self._show_whiteboard(result)
-        if point:
-            if result.board:
-                # The words are on the whiteboard; the bubble only names the spot.
-                self.overlay.point_to(to_logical(point.x, point.y), point.label)
+        elif point or drawn or not self._requested_from_window:
+            # Written instructions sit in a corner away from where the user must click.
+            if point:
+                away_from = to_logical(point.x, point.y)
             elif drawn:
-                self._show_caption(result.text)
+                away_from = to_logical(*result.shapes[0].bounds.center)
             else:
-                self.overlay.point_to(
-                    to_logical(point.x, point.y), f"{point.label}\n{result.text}"
-                )
-            if result.task_done:
-                # Nothing is left to do, so a click must not start another turn.
-                QTimer.singleShot(12_000, self._dismiss_message)
-                return
-            self.point_watcher = PointWatcher(
-                point, self.desktop.automation.left_button_pressed()
+                away_from = None
+            self.instructions.present(
+                point.label if point else "CHERRY", result.text, away_from
             )
-            # Stays up while CHERRY is still waiting for the user's click.
-            self.stop_button.summon()
-            return
-        if result.board:
-            self.overlay.hide()
-            return
-        if drawn:
-            self._show_caption(result.text)
-            return
-        if self._requested_from_window:
-            self.overlay.hide()
+        else:
             self._restore_window()
             return
-        self.overlay.point_to(to_logical(*self._cursor_or_default()), result.text)
-        QTimer.singleShot(12_000, self._dismiss_message)
+        if not point:
+            return
+        spot = to_logical(point.x, point.y)
+        self.overlay.tag(spot, point.label)
+        if result.task_done:
+            # Nothing is left to do, so a click must not start another turn.
+            QTimer.singleShot(12_000, self._dismiss_message)
+            return
+        self.point_watcher = PointWatcher(point, self.desktop.automation.left_button_pressed())
+        # Stays up while CHERRY is still waiting for the user's click.
+        self.stop_button.summon()
 
     def _dismiss_message(self) -> None:
         if not self.agent_running and not self.point_watcher:
@@ -775,6 +958,7 @@ class CherryMainWindow(QMainWindow):
 
     def _agent_failed(self, error: str) -> None:
         self.agent_running = False
+        self.pill.set_state(PillState.IDLE)
         self._clear_pointer()
         self.run_button.setEnabled(True)
         self.status_label.setText(f"CHERRY stopped: {error}")

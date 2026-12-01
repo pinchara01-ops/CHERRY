@@ -6,6 +6,7 @@ from cherry.desktop.capture import exclude_from_capture
 
 MAXIMUM_LABEL = 420
 MAXIMUM_CAPTION = 700
+MAXIMUM_TAG = 48
 
 
 def to_logical(x: int, y: int) -> QPoint:
@@ -89,6 +90,29 @@ class CursorCompanionOverlay(QWidget):
         exclude_from_capture(int(self.winId()))
         self.raise_()
         self._animation.start()
+        self.update()
+
+    def tag(self, point: QPoint, label: str) -> None:
+        """A short name above the target: menus open below and beside what is clicked."""
+
+        self._fit(label, MAXIMUM_TAG, 220)
+        self.setFixedSize(self.width(), max(34, self.height() - 22))
+        screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
+        target = QPoint(point.x() - self.width() // 2, point.y() - self.height() - 26)
+        if screen:
+            bounds = screen.availableGeometry()
+            if target.y() < bounds.top():
+                # No room above, so sit to the side at the same height.
+                beside = point.x() - self.width() - 30
+                if beside < bounds.left():
+                    beside = point.x() + 30
+                target = QPoint(beside, max(bounds.top(), point.y() - self.height() // 2))
+            target.setX(max(bounds.left(), min(target.x(), bounds.right() - self.width())))
+        self._animation.stop()
+        self.move(target)
+        self.show()
+        exclude_from_capture(int(self.winId()))
+        self.raise_()
         self.update()
 
     @property

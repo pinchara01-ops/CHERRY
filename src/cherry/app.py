@@ -5,10 +5,13 @@ from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from cherry.desktop.hotkeys import WindowsGlobalHotkey
+from cherry.files.access import SharedFolders
 from cherry.integrations.registry import McpRegistry
 from cherry.providers.registry import ProviderRegistry
+from cherry.providers.voice_settings import VoiceSettings
 from cherry.runtime.memory import PersistentMemory
 from cherry.ui.main_window import CherryMainWindow
+from cherry.ui.pill import default_pill_path
 
 
 def _cherry_icon() -> QIcon:
@@ -37,7 +40,15 @@ def run() -> int:
 
     registry = McpRegistry()
     provider_registry = ProviderRegistry()
-    window = CherryMainWindow(registry, provider_registry, PersistentMemory())
+    window = CherryMainWindow(
+        registry,
+        provider_registry,
+        PersistentMemory(),
+        VoiceSettings.persistent(),
+        SharedFolders.persistent(),
+        default_pill_path(),
+    )
+    window.pill.summon()
     hotkey = WindowsGlobalHotkey(application, window.summon_cursor_palette)
     hotkey_registered = hotkey.register()
     application.aboutToQuit.connect(hotkey.unregister)

@@ -1,15 +1,20 @@
 """Wires the user's configured model and MCP servers into one long-lived pipeline."""
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from cherry.core.models import ScreenPermission
+from cherry.core.tools import ToolDefinition
 from cherry.desktop.environment import DesktopEnvironment
+from cherry.files import tools as file_tools
+from cherry.files.access import SharedFolders
 from cherry.integrations.catalog import build_tool_catalog
 from cherry.integrations.executor import McpToolExecutor
 from cherry.integrations.registry import McpRegistry
 from cherry.providers.client import create_model_session
 from cherry.providers.registry import ProviderRegistry
+from cherry.runtime.attachments import Attachment
 from cherry.runtime.memory import ConversationMemory, Memory
 from cherry.runtime.pipeline import (
     ConsentCallback,
@@ -21,6 +26,19 @@ from cherry.runtime.pipeline import (
 )
 
 SessionFactory = Callable[..., ModelSession]
+
+
+class _ToolRouter:
+    """Sends each non-screen tool to whoever runs it."""
+
+    def __init__(self, connectors: McpToolExecutor, folders: SharedFolders) -> None:
+        self.connectors = connectors
+        self.files = file_tools.FileToolExecutor(folders)
+
+    async def execute(self, tool: ToolDefinition, arguments: dict[str, Any]) -> str:
+        if tool.source == file_tools.SOURCE:
+            return await self.files.execute(tool, arguments)
+        return await self.connectors.execute(tool, arguments)
 
 
 class CompanionRuntime:
@@ -36,6 +54,7 @@ class CompanionRuntime:
         progress: ProgressCallback = lambda _message: None,
         memory: Memory | None = None,
         session_factory: SessionFactory = create_model_session,
+        folders: SharedFolders | None = None,
     ) -> None:
         self.providers = providers
         self.servers = servers
@@ -44,6 +63,7 @@ class CompanionRuntime:
         self.progress = progress
         self.memory = memory or ConversationMemory()
         self.session_factory = session_factory
+        self.folders = folders or SharedFolders()
 
     def configuration_problem(self) -> str | None:
         provider_id = self.providers.active_provider_id
@@ -62,18 +82,21 @@ class CompanionRuntime:
         request: str,
         permission: ScreenPermission,
         stop_requested: threading.Event | None = None,
+        attached: Sequence[Attachment] = (),
     ) -> TurnResult:
         problem = self.configuration_problem()
         if problem:
             raise RuntimeError(problem)
         provider = self.providers.get(self.providers.active_provider_id)
         api_key = self.providers.get_api_key(provider.id)
-        executor = McpToolExecutor([])
+        executor = _ToolRouter(McpToolExecutor([]), self.folders)
 
         async def tools_for(application: str) -> ToolSet:
             matched = self.servers.matching_servers(application)
-            executor.servers.update({server.id: server for server in matched})
-            return await build_tool_catalog(matched)
+            executor.connectors.servers.update({server.id: server for server in matched})
+            catalog = await build_tool_catalog(matched)
+            local = file_tools.file_tool_definitions(self.folders)
+            return ToolSet((*local, *catalog.tools), catalog.warnings)
 
         pipeline = TurnPipeline(
             lambda: self.session_factory(provider, api_key),
@@ -86,4 +109,4 @@ class CompanionRuntime:
             screen_permission=permission,
             stop_requested=stop_requested,
         )
-        return await pipeline.run(request)
+        return await pipeline.run(request, attached)

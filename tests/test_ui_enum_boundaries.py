@@ -103,7 +103,7 @@ def test_a_submitted_request_reaches_the_runtime(tmp_path: Path, monkeypatch) ->
     )
     received: list[tuple[str, ScreenPermission]] = []
 
-    async def run(request: str, permission: ScreenPermission, stop) -> TurnResult:
+    async def run(request: str, permission: ScreenPermission, stop, attached=()) -> TurnResult:
         received.append((request, permission))
         return TurnResult("Answered.")
 
@@ -132,7 +132,7 @@ def test_stop_button_ends_a_running_turn(tmp_path: Path, monkeypatch) -> None:
         ProviderRegistry(tmp_path / "providers.json", MemorySecretStore()),
     )
 
-    async def run(_request: str, _permission: ScreenPermission, stop) -> TurnResult:
+    async def run(_request: str, _permission: ScreenPermission, stop, attached=()) -> TurnResult:
         while not stop.is_set():
             await asyncio.sleep(0.01)
         return TurnResult("Paused.", TurnStatus.PAUSED)
