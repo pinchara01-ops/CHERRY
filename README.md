@@ -666,7 +666,7 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
 - Memory is a recent-history list, not a search over everything you have ever asked.
 
 <!-- whackiest:start -->
-<!-- Generated for a desktop application (mentions windows app; uses Qt (PySide6)). Edit outside these markers; this block is rewritten automatically. -->
+<!-- Generated for a desktop application (mentions desktop; uses Qt (PySide6)). Edit outside these markers; this block is rewritten automatically. -->
 
 ## Overview
 
@@ -680,17 +680,11 @@ A Windows-first cursor-side MCP companion
 |---|---|
 | `cherry` | runs cherry.__main__:main |
 
-## Integrations
-
-- Model Context Protocol
-- GitHub Actions: Test and deploy
-- GitHub Actions: Personalised README
-
 ## Tech stack
 
 | Area | Used here |
 |---|---|
-| Languages | Python (18,884 lines), HTML (294 lines) |
+| Languages | Python (18,892 lines), HTML (294 lines) |
 | Desktop | Qt (PySide6) |
 | Integration | Model Context Protocol |
 | Security | system keyring |
