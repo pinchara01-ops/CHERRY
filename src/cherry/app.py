@@ -10,6 +10,7 @@ from cherry.integrations.registry import McpRegistry
 from cherry.providers.registry import ProviderRegistry
 from cherry.providers.voice_settings import VoiceSettings
 from cherry.runtime.memory import PersistentMemory
+from cherry.runtime.preferences import Preferences
 from cherry.ui.main_window import CherryMainWindow
 from cherry.ui.pill import default_pill_path
 
@@ -47,6 +48,7 @@ def run() -> int:
         VoiceSettings.persistent(),
         SharedFolders.persistent(),
         default_pill_path(),
+        Preferences.persistent(),
     )
     window.pill.summon()
     hotkey = WindowsGlobalHotkey(application, window.summon_cursor_palette)

@@ -4,7 +4,7 @@ Menus and drop-downs open next to whatever was clicked, so the panel docks in th
 screen corner farthest from the control being pointed at.
 """
 
-from PySide6.QtCore import QPoint, QRect, QSize, Qt
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, Signal
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import (
     QFrame,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from cherry.desktop.capture import exclude_from_capture
+from cherry.runtime.links import as_rich_text, find_links, site_name
 
 WIDTH = 380
 MINIMUM_HEIGHT = 120
@@ -59,6 +60,8 @@ def _menu_room(target: QPoint) -> QRect:
 class InstructionPanel(QWidget):
     """Never takes focus, so reading or scrolling it does not disturb the app."""
 
+    open_requested = Signal(str)
+
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("instructions")
@@ -97,6 +100,13 @@ class InstructionPanel(QWidget):
         self.text = QLabel()
         self.text.setWordWrap(True)
         self.text.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.text.setTextFormat(Qt.TextFormat.RichText)
+        # Clicks are routed through CHERRY, so every link passes the same check.
+        self.text.setOpenExternalLinks(False)
+        self.text.setTextInteractionFlags(Qt.TextInteractionFlag.LinksAccessibleByMouse)
+        self.text.linkActivated.connect(self.open_requested)
+        self.plain_text = ""
+        self.link = ""
         body = QWidget()
         body.setObjectName("body")
         body_layout = QVBoxLayout(body)
@@ -113,6 +123,18 @@ class InstructionPanel(QWidget):
         layout.setContentsMargins(14, 10, 10, 12)
         layout.addLayout(header)
         layout.addWidget(self.scroll, 1)
+        self.question = QLabel()
+        self.question.setWordWrap(True)
+        self.open_button = QPushButton("Yes, open it")
+        self.open_button.clicked.connect(lambda: self.open_requested.emit(self.link))
+        self.skip_button = QPushButton("No thanks")
+        self.skip_button.clicked.connect(self.dismiss_link)
+        answers = QHBoxLayout()
+        answers.addWidget(self.open_button)
+        answers.addWidget(self.skip_button)
+        answers.addStretch()
+        layout.addWidget(self.question)
+        layout.addLayout(answers)
 
     def present(self, heading: str, text: str, target: QPoint | None = None) -> None:
         screen = (
@@ -122,13 +144,21 @@ class InstructionPanel(QWidget):
         if not screen:
             return
         self.heading.setText(heading)
-        self.text.setText(text)
+        self.plain_text = text
+        self.text.setText(as_rich_text(text))
+        links = find_links(text)
+        self.link = links[0] if links else ""
+        for widget in (self.question, self.open_button, self.skip_button):
+            widget.setVisible(bool(self.link))
+        if self.link:
+            self.question.setText(f"Shall I open {site_name(self.link)} for you?")
+        extra = 70 if self.link else 0
         text_width = WIDTH - 58
         self.text.setFixedWidth(text_width)
         needed = self.text.heightForWidth(text_width)
         # Reserve the wrapped height, so long text scrolls instead of being squeezed.
         self.text.setMinimumHeight(needed)
-        height = max(MINIMUM_HEIGHT, min(MAXIMUM_HEIGHT, needed + 76))
+        height = max(MINIMUM_HEIGHT, min(MAXIMUM_HEIGHT, needed + 76)) + extra
         self.setFixedSize(WIDTH, height)
         position = dock_position(screen.availableGeometry(), (WIDTH, height), target)
         if self._moved_to is not None:
@@ -140,6 +170,11 @@ class InstructionPanel(QWidget):
         self.show()
         exclude_from_capture(int(self.winId()))
         self.raise_()
+
+    def dismiss_link(self) -> None:
+        self.link = ""
+        for widget in (self.question, self.open_button, self.skip_button):
+            widget.hide()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:

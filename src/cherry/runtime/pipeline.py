@@ -152,6 +152,7 @@ class TurnPipeline:
         screen_permission: ScreenPermission = ScreenPermission.ASK,
         maximum_steps: int = MAXIMUM_STEPS,
         stop_requested: threading.Event | None = None,
+        style: str = "",
     ) -> None:
         self.session_factory = session_factory
         self.desktop = desktop
@@ -163,6 +164,7 @@ class TurnPipeline:
         self.screen_permission = screen_permission
         self.maximum_steps = maximum_steps
         self.stop_requested = stop_requested or threading.Event()
+        self.style = style
 
     async def run(
         self, request: str, attached: Sequence[attachments.Attachment] = ()
@@ -201,7 +203,7 @@ class TurnPipeline:
             self.desktop.arm_takeover()
             self.progress("Thinking...")
             turn = await session.start(
-                system_prompt(self.screen_permission),
+                system_prompt(self.screen_permission, self.style),
                 user_message(
                     task,
                     observation,

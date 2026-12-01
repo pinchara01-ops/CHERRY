@@ -25,12 +25,20 @@ class PillState(StrEnum):
     LISTENING = "listening"
     THINKING = "thinking"
     SPEAKING = "speaking"
+    POINTING = "pointing"
+    OFFERING = "offering"
+    HAPPY = "happy"
+    ERROR = "error"
 
 
 BUSY_COLOURS = {
     PillState.LISTENING: QColor("#ffc83d"),
     PillState.THINKING: QColor("#ff6b8a"),
     PillState.SPEAKING: QColor("#8fd16a"),
+    PillState.POINTING: QColor("#ffc83d"),
+    PillState.OFFERING: QColor("#ffc83d"),
+    PillState.HAPPY: QColor("#8fd16a"),
+    PillState.ERROR: QColor("#ff4d4d"),
 }
 
 

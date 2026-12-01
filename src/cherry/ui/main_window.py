@@ -6,8 +6,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPalette
+from PySide6.QtCore import QObject, QPoint, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QCursor, QDesktopServices, QGuiApplication, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -31,6 +31,7 @@ from cherry.desktop.annotations import AnnotationOverlay
 from cherry.desktop.capture import exclude_from_capture, set_visible_in_recordings
 from cherry.desktop.overlay import CursorCompanionOverlay, to_logical
 from cherry.desktop.push_to_talk import LABELS, HoldToTalk, TalkEvent
+from cherry.desktop.stuck import StuckDetector, idle_seconds, is_full_screen
 from cherry.desktop.windows import ActiveWindow, get_active_window
 from cherry.desktop.windows_environment import WindowsDesktop, process_at
 from cherry.files.access import SharedFolders
@@ -44,15 +45,20 @@ from cherry.providers.transcription import transcribe_audio
 from cherry.providers.voice_settings import VoiceSettings
 from cherry.runtime.attachments import Attachment, attach_file, attach_text
 from cherry.runtime.companion import CompanionRuntime
+from cherry.runtime.links import find_links, is_safe, means_yes, without_links
 from cherry.runtime.memory import ConversationMemory
 from cherry.runtime.pipeline import ConsentRequest, TurnResult, TurnStatus
 from cherry.runtime.point_watch import PointState, PointWatcher
+from cherry.runtime.preferences import Look, Personality, Preferences
 from cherry.ui.add_provider_dialog import AddProviderDialog
 from cherry.ui.add_server_dialog import AddServerDialog
+from cherry.ui.character_tab import CharacterTab
+from cherry.ui.companion import Companion
 from cherry.ui.cursor_palette import CursorPalette
 from cherry.ui.files_tab import FilesTab
 from cherry.ui.instruction_panel import InstructionPanel
 from cherry.ui.memory_dialog import MemoryDialog
+from cherry.ui.offer_bubble import OfferBubble
 from cherry.ui.pill import CherryPill, PillState
 from cherry.ui.speaker import Speaker
 from cherry.ui.stop_button import StopButton
@@ -63,6 +69,10 @@ from cherry.voice import VoiceRecorder
 CONSENT_TIMEOUT_SECONDS = 120
 DRAWING_SECONDS = 25
 SPOKEN_STOPS = {"stop", "cancel", "stop it", "be quiet", "quiet"}
+OFFERS = {
+    Personality.PLAYFUL: "Hmm, that one putting up a fight? Say the word and I'll help.",
+    Personality.PLAIN: "You seem to be stuck. Would you like some help?",
+}
 
 
 class ProbeSignals(QObject):
@@ -98,6 +108,7 @@ class CherryMainWindow(QMainWindow):
         voice: VoiceSettings | None = None,
         folders: SharedFolders | None = None,
         pill_store: Path | None = None,
+        preferences: Preferences | None = None,
     ) -> None:
         super().__init__()
         self.registry = registry
@@ -135,6 +146,7 @@ class CherryMainWindow(QMainWindow):
         self.desktop = WindowsDesktop(include_screenshot=lambda: self._include_screenshot)
         self.memory = memory or ConversationMemory()
         self.folders = folders or SharedFolders()
+        self.preferences = preferences or Preferences()
         self.runtime = CompanionRuntime(
             self.provider_registry,
             self.registry,
@@ -143,6 +155,7 @@ class CherryMainWindow(QMainWindow):
             progress=self.agent_signals.progress.emit,
             memory=self.memory,
             folders=self.folders,
+            preferences=self.preferences,
         )
         self.voice_recorder = VoiceRecorder(self)
         self.voice_recorder.recording_started.connect(self._voice_recording_started)
@@ -159,13 +172,13 @@ class CherryMainWindow(QMainWindow):
         self._tag_dismissed = False
         # Dropped items waiting to go with the next request.
         self.attached: list[Attachment] = []
-        self.pill = CherryPill(pill_store)
-        self.pill.talk_requested.connect(self._toggle_voice_recording)
-        self.pill.type_requested.connect(self.summon_cursor_palette)
-        self.pill.stop_requested.connect(self.stop_cherry)
-        self.pill.open_requested.connect(self._restore_window)
-        self.pill.files_dropped.connect(self.receive_files)
-        self.pill.text_dropped.connect(self.receive_text)
+        self._pill_store = pill_store
+        self.pill = self._make_presence()
+        self.instructions.open_requested.connect(self.open_link)
+        self.offer = OfferBubble()
+        self.offer.accepted.connect(self._accept_offer)
+        self.offer.declined.connect(self._decline_offer)
+        self.stuck = StuckDetector()
 
         self.setWindowTitle("CHERRY")
         self.resize(920, 620)
@@ -180,6 +193,10 @@ class CherryMainWindow(QMainWindow):
         tabs.addTab(self.voice_tab, "Voice")
         self.files_tab = FilesTab(self.folders)
         tabs.addTab(self.files_tab, "Files")
+        self.character_tab = CharacterTab(self.preferences)
+        self.character_tab.changed.connect(self._preferences_changed)
+        tabs.addTab(self.character_tab, "Character")
+        self.tabs = tabs
         tabs.addTab(self._build_mcp_tab(), "MCP Hub")
         self.setCentralWidget(tabs)
 
@@ -194,6 +211,9 @@ class CherryMainWindow(QMainWindow):
         self.talk_timer = QTimer(self)
         self.talk_timer.timeout.connect(self._poll_hold_to_talk)
         self.talk_timer.start(30)
+        self.stuck_timer = QTimer(self)
+        self.stuck_timer.timeout.connect(self._poll_stuck)
+        self.stuck_timer.start(2000)
         self._refresh_active_window()
         self._refresh_provider_table()
         self._refresh_server_table()
@@ -449,6 +469,10 @@ class CherryMainWindow(QMainWindow):
 
         if self.agent_running:
             return
+        if self.instructions.isVisible() and self.instructions.link and means_yes(prompt):
+            self.open_link(self.instructions.link)
+            return
+        self.offer.hide()
         problem = self.runtime.configuration_problem()
         if problem:
             self.show()
@@ -527,6 +551,137 @@ class CherryMainWindow(QMainWindow):
         self.whiteboard.hide()
         self.response_view.clear()
         self.status_label.setText("Started a new task.")
+
+    def _make_presence(self) -> CherryPill:
+        """The corner character or the slim pill, wired the same way."""
+
+        if self.preferences.look is Look.CHARACTER:
+            presence = Companion(self._pill_store, self.preferences.character_folder)
+            presence.menu_builder = self._build_companion_menu
+        else:
+            presence = CherryPill(self._pill_store)
+        presence.talk_requested.connect(self._toggle_voice_recording)
+        presence.type_requested.connect(self.summon_cursor_palette)
+        presence.stop_requested.connect(self.stop_cherry)
+        presence.open_requested.connect(self._restore_window)
+        presence.files_dropped.connect(self.receive_files)
+        presence.text_dropped.connect(self.receive_text)
+        return presence
+
+    def _preferences_changed(self) -> None:
+        wanted = Companion if self.preferences.look is Look.CHARACTER else CherryPill
+        if type(self.pill) is not wanted:
+            visible = self.pill.isVisible()
+            self.pill.hide()
+            self.pill.deleteLater()
+            self.pill = self._make_presence()
+            if visible:
+                self.pill.summon()
+        elif isinstance(self.pill, Companion):
+            self.pill.set_character(self.preferences.character_folder)
+
+    def _build_companion_menu(self, menu) -> None:
+        """Everything CHERRY offers, and what it is currently allowed to do."""
+
+        menu.addAction("Ask (type)", self.summon_cursor_palette)
+        menu.addAction("Talk", self._toggle_voice_recording)
+        menu.addAction("Stop", self.stop_cherry)
+        menu.addAction("New task", self._start_new_task)
+        menu.addSeparator()
+        acting = menu.addAction("May act on screen (asks first)")
+        acting.setCheckable(True)
+        acting.setChecked(
+            ScreenPermission(self.permission_input.currentData()) is ScreenPermission.ASK
+        )
+        acting.toggled.connect(self._allow_acting)
+        for label, box in (
+            ("May send a screenshot", self.screenshot_input),
+            ("Visible in recordings", self.recording_input),
+        ):
+            action = menu.addAction(label)
+            action.setCheckable(True)
+            action.setChecked(box.isChecked())
+            action.toggled.connect(box.setChecked)
+        offers = menu.addAction("May offer help when stuck")
+        offers.setCheckable(True)
+        offers.setChecked(self.preferences.offer_help)
+        offers.toggled.connect(self.character_tab.offer_input.setChecked)
+        menu.addSeparator()
+        menu.addAction("Memory", self._show_memory)
+        for name in ("Files", "Voice", "Character", "MCP Hub", "Models"):
+            menu.addAction(name, lambda name=name: self._open_tab(name))
+        menu.addAction("Open CHERRY", self._restore_window)
+        menu.addSeparator()
+        menu.addAction("Hide until CHERRY restarts", self.pill.hide)
+
+    def _allow_acting(self, allowed: bool) -> None:
+        wanted = ScreenPermission.ASK if allowed else ScreenPermission.NEVER
+        self.permission_input.setCurrentIndex(self.permission_input.findData(wanted))
+
+    def _open_tab(self, name: str) -> None:
+        for index in range(self.tabs.count()):
+            if self.tabs.tabText(index) == name:
+                self.tabs.setCurrentIndex(index)
+        self._restore_window()
+
+    def _show_state(self, state: PillState, seconds: int) -> None:
+        self.pill.set_state(state)
+        shown = self.pill
+
+        def settle() -> None:
+            if shown is self.pill and shown.state is state:
+                shown.set_state(PillState.IDLE)
+
+        QTimer.singleShot(seconds * 1000, settle)
+
+    def open_link(self, url: str) -> None:
+        """Only ever called from the user's own click or yes."""
+
+        if not is_safe(url):
+            self._notice("That link looks unusual, so I have not opened it.")
+            return
+        QDesktopServices.openUrl(QUrl(url))
+        self.instructions.dismiss_link()
+        self.status_label.setText("Opened the link in your browser.")
+
+    def _poll_stuck(self) -> None:
+        if (
+            not self.preferences.offer_help
+            or self.agent_running
+            or not self.pill.isVisible()
+            or self.instructions.isVisible()
+            or self.whiteboard.isVisible()
+            or self.speaker.speaking
+        ):
+            return
+        active = get_active_window()
+        if not active or active.process_id == os.getpid():
+            return
+        if self.stuck.update(
+            active.handle,
+            active.executable_name,
+            idle_seconds(),
+            is_full_screen(active.left, active.top, active.right, active.bottom),
+            time.monotonic(),
+        ):
+            self.offer.offer(OFFERS[self.preferences.personality], self.pill.geometry())
+            self.pill.set_state(PillState.OFFERING)
+            QTimer.singleShot(20_000, self._withdraw_offer)
+
+    def _withdraw_offer(self) -> None:
+        if self.offer.isVisible():
+            self.offer.hide()
+            self.pill.set_state(PillState.IDLE)
+
+    def _accept_offer(self) -> None:
+        self.pill.set_state(PillState.IDLE)
+        self.start_turn(
+            "I seem to be stuck on this screen. What should I try next?", from_window=False
+        )
+
+    def _decline_offer(self) -> None:
+        self.pill.set_state(PillState.IDLE)
+        self.stuck.declined(time.monotonic())
 
     def receive_files(self, paths: list[str]) -> None:
         """Files are attached to the next question; a folder is offered for sharing."""
@@ -879,6 +1034,9 @@ class CherryMainWindow(QMainWindow):
     def _clear_pointer(self) -> None:
         self._clear_marks()
         self.instructions.hide()
+        self.offer.hide()
+        if not self.agent_running and self.pill.state is PillState.POINTING:
+            self.pill.set_state(PillState.IDLE)
 
     def _agent_progress(self, message: str) -> None:
         self.status_label.setText(message)
@@ -914,14 +1072,19 @@ class CherryMainWindow(QMainWindow):
         self.overlay.hide()
         self._tag_dismissed = False
         if self.voice_settings.should_speak(self._spoken):
-            self.speaker.say(result.text)
+            self.speaker.say(without_links(result.text))
+        if result.task_done and not result.point:
+            self._show_state(PillState.HAPPY, 4)
         point = result.point
         drawn = bool(result.shapes and result.area)
         if drawn:
             self._show_drawing(result)
         if result.board:
             self._show_whiteboard(result)
-        elif point or drawn or not self._requested_from_window:
+        links = find_links(result.text)
+        if (result.board and links) or (
+            not result.board and (point or drawn or links or not self._requested_from_window)
+        ):
             # Written instructions sit in a corner away from where the user must click.
             if point:
                 away_from = to_logical(point.x, point.y)
@@ -937,6 +1100,7 @@ class CherryMainWindow(QMainWindow):
             return
         if not point:
             return
+        self.pill.set_state(PillState.POINTING)
         spot = to_logical(point.x, point.y)
         self.overlay.tag(spot, point.label)
         if result.task_done:
@@ -958,8 +1122,8 @@ class CherryMainWindow(QMainWindow):
 
     def _agent_failed(self, error: str) -> None:
         self.agent_running = False
-        self.pill.set_state(PillState.IDLE)
         self._clear_pointer()
+        self._show_state(PillState.ERROR, 6)
         self.run_button.setEnabled(True)
         self.status_label.setText(f"CHERRY stopped: {error}")
         self.response_view.setPlainText(

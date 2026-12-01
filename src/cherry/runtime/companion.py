@@ -24,6 +24,7 @@ from cherry.runtime.pipeline import (
     TurnPipeline,
     TurnResult,
 )
+from cherry.runtime.preferences import Preferences
 
 SessionFactory = Callable[..., ModelSession]
 
@@ -55,6 +56,7 @@ class CompanionRuntime:
         memory: Memory | None = None,
         session_factory: SessionFactory = create_model_session,
         folders: SharedFolders | None = None,
+        preferences: Preferences | None = None,
     ) -> None:
         self.providers = providers
         self.servers = servers
@@ -64,6 +66,7 @@ class CompanionRuntime:
         self.memory = memory or ConversationMemory()
         self.session_factory = session_factory
         self.folders = folders or SharedFolders()
+        self.preferences = preferences or Preferences()
 
     def configuration_problem(self) -> str | None:
         provider_id = self.providers.active_provider_id
@@ -108,5 +111,6 @@ class CompanionRuntime:
             progress=self.progress,
             screen_permission=permission,
             stop_requested=stop_requested,
+            style=self.preferences.style,
         )
         return await pipeline.run(request, attached)

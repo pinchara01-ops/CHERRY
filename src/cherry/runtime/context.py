@@ -5,7 +5,7 @@ from cherry.core.observation import Observation
 from cherry.runtime.memory import TaskState
 
 
-def system_prompt(permission: ScreenPermission) -> str:
+def system_prompt(permission: ScreenPermission, style: str = "") -> str:
     acting = (
         "When the user asks you to do something for them, call the desktop tools straight "
         "away. Do not ask permission in text: CHERRY itself asks the user for consent "
@@ -65,7 +65,11 @@ def system_prompt(permission: ScreenPermission) -> str:
         "circle the line on screen that the idea comes from when it is visible. End by "
         "inviting a question or Next, use [POINT:none], and keep the task open until the "
         "whole topic is covered. If more of the document is needed, ask the user to "
-        "scroll there."
+        "scroll there.\n"
+        "When the user should visit a web page, give its full https address as plain text. "
+        "CHERRY shows it as a link and asks whether to open it, so never open it yourself "
+        "and only give addresses you are confident of."
+        + (f"\n{style} Consent questions and warnings stay plain." if style else "")
     )
 
 

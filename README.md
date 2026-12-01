@@ -30,7 +30,14 @@ The one setting is **CHERRY may act on screen: Ask first / Never**.
 - **Voice:** add an ElevenLabs key in the **Voice** tab, hold both `Ctrl` keys (or another
   shortcut you choose), ask, and release. CHERRY answers aloud; Esc, Stop or talking again
   silences it. Say "stop" to cancel. Action approvals are still clicks
-- A floating **pill** at the screen edge: drag it anywhere (it stays there), hover for talk,
+- A **companion** sits in the bottom corner above the taskbar. Click it for the features and
+  permissions; give it your own pictures in the **Character** tab (transparent PNGs named
+  `idle_01.png`, `speaking_01.png` and so on; states idle, listening, thinking, speaking,
+  pointing, offering, happy, error)
+- A playful or plain **personality**, and an optional offer of help when you seem stuck
+  (judged only from quiet time; nothing is captured unless you accept)
+- Web links in replies are clickable, and CHERRY opens one only when you say yes
+- Or use the slim floating **pill**: drag it anywhere (it stays there), hover for talk,
   type, stop and open, and drop text files, selected text or a folder onto it. Dropped items
   go with your next question; a dropped folder asks before it is shared
 - Written instructions appear in a scrollable, movable panel in the corner farthest from the
