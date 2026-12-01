@@ -1,38 +1,45 @@
-# Reel editor
+# Reel editor (DaVinci Resolve)
 
-Turns your clips and a track into a beat-synced edit with a colour grade and composed type.
-Needs [FFmpeg](https://ffmpeg.org) (`winget install Gyan.FFmpeg`). Originals are never
-changed.
+Turns your clips and a track into a beat-synced edit **inside DaVinci Resolve**. Originals
+are never changed.
+
+## Needs
+
+- DaVinci Resolve (the free edition works)
+- [FFmpeg](https://ffmpeg.org) (`winget install Gyan.FFmpeg`), used only to read file details
+  and listen for beats
 
 ## With CHERRY
 
-1. Put the clips (and music) in one folder.
-2. Share that folder in the **Files** tab.
-3. Say, for example: *"I shot some videos in my Trip folder. Edit them like a reel with the
-   words: one day | no plan | type: the coast"*.
-4. Approve the edit. The result is saved in `cherry-edits` beside the first clip.
-
-If you give no words, CHERRY asks for them. It does not write song lyrics.
+1. Put the clips (and music) in one folder and share it in the **Files** tab.
+2. Say: *"I shot some videos in my Trip folder. Edit them like a reel with the words:
+   one day | no plan | type: the coast"*, and approve.
+3. Open DaVinci Resolve and choose **Workspace → Scripts → CHERRY Reel** (CHERRY can click it
+   for you if you let it act on screen).
 
 ## From the command line
 
 ```powershell
-python -m cherry.reel clip1.mp4 clip2.mp4 --music track.mp3 --text "one day | no plan" -o edit.mp4
+python -m cherry.reel clip1.mp4 clip2.mp4 --music track.mp3 --text "one day | no plan"
 ```
 
-Add `--preview` for a quick half-size draft.
+Then run the script from the same Resolve menu. Add `--no-render` to stop at the timeline.
 
-## What it does
+## What happens in Resolve
 
-| Step | How |
+| Page | What the script does |
 |---|---|
-| Listen | Finds sudden rises in loudness, weighting kick and bass |
-| Cut | On the strongest upcoming spike, 0.45 to 1.6 seconds per shot |
-| Move | Every cut lands with a zoom that settles; harder spikes zoom more |
-| Accent | Rotates white flash, negative frame, light rays, framed inset, black and white, red duotone and colour-split glitch |
-| Grade | `bright-film`, `teal-orange` or `punchy` on every shot |
-| Type | One phrase at a time, centred, starting on a cut; longer phrases hold longer |
-| Finish | Optional glowing name card; sound fades out |
+| Project | Saves the open project, creates a new one at the right size and 30 fps |
+| Edit | Cuts the shots on the audio spikes, lays the track, adds a red marker on every beat |
+| Color | One CDL grade per shot: `bright-film`, `teal-orange` or `punchy`; black-and-white and \
+red duotone accents |
+| Fusion | Zoom punch on each cut; flashes, negative frames, shake, framed inset, screen-blended \
+light rays; Text+ typography |
+| Deliver | Renders an H.264 MP4 into `cherry-edits` beside the first clip |
+
+Everything stays editable. Compositions are added unlocked on purpose: DaVinci silently
+drops a composition that is edited while locked. A report of what succeeded is written to
+`%APPDATA%\Blackmagic Design\DaVinci Resolve\Support\CHERRY\cherry-reel-report.txt`.
 
 ## Typography looks
 
@@ -43,14 +50,13 @@ Write `look: words` to choose; otherwise a look is picked from the phrase length
 | `word`, `punch`, `question` | Large centred word that pops in: white, red or violet |
 | `giant` | One huge dark word with a small yellow tag |
 | `stack` | Two heavy lines, red then blue, the second arriving on the next spike, growing |
-| `type` | Letters typed on one by one in orange |
+| `type` | Letters written on in orange |
 | `hollow` | Outlined, glowing letters that flash solid on each spike |
 | `handle` | Red glowing name on black (end card) |
 
 ## Limits
 
-- It does not cut people out of the background, so effects that recolour only a person are
-  not included.
-- Spikes are found from loudness, not musical bars; very flat audio gives evenly spaced cuts.
-- It renders directly with FFmpeg, not as an editable DaVinci Resolve timeline.
+- The free edition accepts scripts only from inside Resolve, so one menu click starts it.
+- People are not cut out of the background.
+- Spikes are found from loudness, not musical bars.
 - Use music and footage you have the right to use.

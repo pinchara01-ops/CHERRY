@@ -29,6 +29,7 @@ Invoke-CheckedPython -m PyInstaller `
   --hidden-import mcp `
   --hidden-import mcp.client.stdio `
   --hidden-import mcp.client.streamable_http `
+  --add-data "src/cherry/reel/davinci.lua;cherry/reel" `
   src/cherry/__main__.py
 
 if (-not (Test-Path "dist\CHERRY\CHERRY.exe")) {

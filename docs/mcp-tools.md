@@ -424,14 +424,14 @@ Read-only access to folders you share. Offered only when a folder is shared.
 
 ## Video tools
 
-Edit clips from a shared folder into a beat-synced reel. Needs FFmpeg.
+Edit clips from a shared folder into a beat-synced reel in DaVinci Resolve.
 
 ### `reel_edit`
 
 ```json
 {
   "name": "reel_edit",
-  "description": "Edit the user's clips into a beat-synced reel: cuts on audio spikes, colour grade, kinetic typography, hollow flashing letters, light rays and flashes. Use when the user says they shot or recorded a video and wants it edited like that. Find the files with files_find; ask for the on-screen words if none were given. Writes a new video and never changes the originals.",
+  "description": "Edit the user's clips into a beat-synced reel in DaVinci Resolve: cuts on audio spikes, colour-page grade, Fusion typography, hollow flashing letters, light rays and flashes, then render. Use when the user says they shot or recorded a video and wants it edited like that. Find the files with files_find; ask for the on-screen words if none were given. It prepares a script that you or the user starts inside Resolve. Originals are never changed.",
   "inputSchema": {
     "type": "object",
     "properties": {

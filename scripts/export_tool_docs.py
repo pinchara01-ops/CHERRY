@@ -71,7 +71,7 @@ def catalogue() -> list[tuple[str, str, list[ToolDefinition]]]:
         ),
         (
             "Video",
-            "Edit clips from a shared folder into a beat-synced reel. Needs FFmpeg.",
+            "Edit clips from a shared folder into a beat-synced reel in DaVinci Resolve.",
             reel_tool_definitions(_ExampleFolders()),
         ),
     ]

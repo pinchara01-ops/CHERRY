@@ -5,18 +5,14 @@ from dataclasses import dataclass, field
 from cherry.reel.beats import Beat, cut_times
 from cherry.reel.typography import Phrase, choose_looks
 
-# Grades are FFmpeg filter chains applied to every shot of a style.
+# Colour-page values (ASC CDL) applied to every shot of a style.
 GRADES = {
-    "teal-orange": (
-        "eq=contrast=1.08:saturation=1.18:gamma=1.02,"
-        "colorbalance=rs=-0.10:gs=0.02:bs=0.12:rm=0.02:bm=-0.02:rh=0.10:gh=0.02:bh=-0.08,"
-        "unsharp=5:5:0.5"
-    ),
-    "bright-film": (
-        "eq=contrast=1.03:brightness=0.01:saturation=1.02:gamma=1.04,"
-        "curves=all='0/0.03 0.5/0.52 1/0.98',unsharp=5:5:0.4"
-    ),
-    "punchy": "eq=contrast=1.18:saturation=1.35,unsharp=5:5:0.6",
+    "teal-orange": {"slope": "1.10 1.01 0.90", "offset": "-0.025 0.004 0.034",
+                    "power": "1.04 1.02 1.00", "saturation": "1.18"},
+    "bright-film": {"slope": "1.04 1.04 1.03", "offset": "0.014 0.012 0.016",
+                    "power": "0.96 0.96 0.97", "saturation": "1.02"},
+    "punchy": {"slope": "1.14 1.14 1.14", "offset": "-0.045 -0.045 -0.045",
+               "power": "1.08 1.08 1.08", "saturation": "1.35"},
 }
 # Accents rotate on cuts, as in the reference edits.
 ACCENTS = ("punch", "flash", "invert", "rays", "inset", "punch", "mono", "glitch", "duotone",

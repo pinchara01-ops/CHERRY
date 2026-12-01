@@ -1,7 +1,6 @@
 """The reel editor as a tool CHERRY's model can call, limited to shared folders."""
 
 import asyncio
-import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -9,9 +8,9 @@ from typing import Any
 from cherry.core.models import ToolRisk
 from cherry.core.tools import ToolDefinition
 from cherry.files.access import SharedFolders
+from cherry.reel.davinci import SCRIPT_NAME, SIZES, Job, prepare
 from cherry.reel.media import AUDIO_TYPES, PHOTO_TYPES, VIDEO_TYPES
 from cherry.reel.plan import GRADES
-from cherry.reel.render import SIZES, Job, render
 
 SOURCE = "reel"
 OUTPUT_FOLDER = "cherry-edits"
@@ -41,11 +40,12 @@ def reel_tool_definitions(folders: SharedFolders) -> list[ToolDefinition]:
     return [
         ToolDefinition(
             "reel_edit",
-            "Edit the user's clips into a beat-synced reel: cuts on audio spikes, colour "
-            "grade, kinetic typography, hollow flashing letters, light rays and flashes. Use "
-            "when the user says they shot or recorded a video and wants it edited like that. "
-            "Find the files with files_find; ask for the on-screen words if none were given. "
-            "Writes a new video and never changes the originals.",
+            "Edit the user's clips into a beat-synced reel in DaVinci Resolve: cuts on audio "
+            "spikes, colour-page grade, Fusion typography, hollow flashing letters, light rays "
+            "and flashes, then render. Use when the user says they shot or recorded a video "
+            "and wants it edited like that. Find the files with files_find; ask for the "
+            "on-screen words if none were given. It prepares a script that you or the user "
+            "starts inside Resolve. Originals are never changed.",
             {"type": "object", "properties": properties, "required": ["clips"],
              "additionalProperties": False},
             # Creates a file and takes a while, so the user approves each run.
@@ -60,7 +60,7 @@ class ReelToolExecutor:
         self,
         folders: SharedFolders,
         progress: Callable[[str], None] = lambda _message: None,
-        run: Callable[..., Any] = render,
+        run: Callable[..., Any] = prepare,
     ) -> None:
         self.folders = folders
         self.progress = progress
@@ -77,13 +77,9 @@ class ReelToolExecutor:
             self._input(str(item), VIDEO_TYPES | PHOTO_TYPES) for item in arguments["clips"]
         )
         music = arguments.get("music")
-        folder = clips[0].parent / OUTPUT_FOLDER
-        number = 1
-        while (output := folder / f"{clips[0].stem[:40]}-edit-{number}.mp4").exists():
-            number += 1
         return Job(
             clips,
-            output,
+            clips[0].parent / OUTPUT_FOLDER,
             self._input(str(music), AUDIO_TYPES | VIDEO_TYPES) if music else None,
             str(arguments.get("text", ""))[:600],
             str(arguments.get("handle", ""))[:40],
@@ -94,14 +90,11 @@ class ReelToolExecutor:
 
     async def execute(self, tool: ToolDefinition, arguments: dict[str, Any]) -> str:
         job = self.job(arguments)
-        cancelled = threading.Event()
-        try:
-            plan = await asyncio.to_thread(self.run, job, self.progress, cancelled)
-        except asyncio.CancelledError:
-            cancelled.set()  # stops FFmpeg when the user presses Stop
-            raise
+        ready = await asyncio.to_thread(self.run, job, self.progress)
         return (
-            f"Edited video saved to {job.output}. {len(plan.segments)} shots cut on "
-            f"{len(plan.beats)} audio spikes, {len(plan.captions)} text moments. Offer to "
-            "show it with files_show."
+            f"The edit is ready for DaVinci Resolve: {len(ready.plan.segments)} shots on "
+            f"{len(ready.plan.beats)} audio spikes. It is NOT built yet. With DaVinci Resolve "
+            f"open, the menu Workspace > Scripts > {SCRIPT_NAME} builds it in a new project "
+            f"and renders to {job.output_folder}. Open that menu with the desktop tools if "
+            "the user allows it, otherwise tell them to click it."
         )

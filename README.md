@@ -534,8 +534,9 @@ See [docs/whackiest.md](docs/whackiest.md).
 - **Flow shield:** after 90 seconds of steady work the screen edges frost and CHERRY holds its
   offers and classmate sketches until you pause
 - **Reel editor:** share the folder holding your clips and say "I shot a video, edit it like
-  that". CHERRY cuts on the audio spikes and adds a grade, kinetic typography, hollow flashing
-  letters, light rays and flashes. See [docs/reel-editor.md](docs/reel-editor.md)
+  that". CHERRY finds the audio spikes; **DaVinci Resolve** builds the timeline, grades it,
+  animates the type, flashes and light rays in Fusion, and renders. See
+  [docs/reel-editor.md](docs/reel-editor.md)
 - Shows more than it says: the pointer glides to the control, which is boxed, and a drag or
   move is drawn as an arrow that the pointer traces without pressing anything
 - Spoken instructions are kept to a sentence or two and stop when you click

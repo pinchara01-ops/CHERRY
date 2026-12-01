@@ -9,10 +9,10 @@ import pytest
 
 from cherry.files.access import SharedFolders
 from cherry.reel.beats import RATE, cut_times, onsets
-from cherry.reel.plan import ACCENTS, GRADES, make_plan
-from cherry.reel.render import Job, probe, render, segment_filter
+from cherry.reel.davinci import Job, cdl, lua, prepare, ray_png, text_layers
+from cherry.reel.plan import GRADES, make_plan
 from cherry.reel.tool import ReelToolExecutor, reel_tool_definitions
-from cherry.reel.typography import Phrase, choose_looks, events, parse_phrases
+from cherry.reel.typography import Phrase, choose_looks, parse_phrases
 
 
 def clicks(times: list[float], seconds: float) -> array.array:
@@ -62,46 +62,71 @@ def test_looks_are_chosen_and_stay_inside_the_frame() -> None:
     chosen = choose_looks(parse_phrases("hi | two words | is this real? | hollow: wow"))
 
     assert [p.look for p in chosen] == ["word", "punch", "question", "hollow"]
-    long = events(Phrase("an extremely long phrase indeed " * 2, "word"), 0, 1, 540, 960, [])
-    size = int(long[0].split("\\fs")[1].split("\\")[0])
-    assert size * 0.52 * 60 <= 540
-    hostile = events(Phrase("{\\p1}x", "word"), 0, 1, 540, 960, [])[0]
-    assert "(/p1)x" in hostile
-    assert len(events(Phrase("wow", "hollow"), 0, 1, 540, 960, [0.4, 0.7])) == 5
+    long = text_layers(Phrase("an extremely long phrase indeed " * 2, "word"), 0, 30, 0, 30,
+                       [], 1080, 1920)[0]
+    assert long["size"] * 0.52 * len(long["words"]) <= 0.87
+    hollow = text_layers(Phrase("wow", "hollow"), 0, 30, 0, 30, [12, 21, 40], 1080, 1920)
+    assert hollow[0]["outline"] and hollow[1]["flashes"] == [0, 12, 21]
+
+
+def test_a_phrase_carries_on_across_shots() -> None:
+    first = text_layers(Phrase("go home now", "type"), 0, 60, 0, 20, [], 1080, 1080)[0]
+    second = text_layers(Phrase("go home now", "type"), 0, 60, 20, 60, [], 1080, 1080)[0]
+    assert first["typed"][1] == second["typed"][0]
+
+    early = text_layers(Phrase("so far gone", "stack"), 0, 60, 0, 20, [30], 1080, 1080)
+    later = text_layers(Phrase("so far gone", "stack"), 0, 60, 20, 60, [30], 1080, 1080)
+    assert len(early) == 1 and len(later) == 2 and later[1]["from"] == 10
+    assert early[0]["scale"][3] == later[0]["scale"][1]
+
+
+def test_text_cannot_break_out_of_the_script() -> None:
+    hostile = 'a"; os.execute("calc") --\n\\'
+
+    written = lua({"words": hostile})
+
+    assert written == '{["words"] = "a\\"; os.execute(\\"calc\\") --\\n\\\\"}'
+    assert lua([1, 0.5, True]) == "{1, 0.5, true}"
+
+
+def test_grades_and_accents_become_colour_page_values() -> None:
+    assert cdl("teal-orange", "punch") == GRADES["teal-orange"]
+    assert cdl("punchy", "mono")["saturation"] == "0"
+    assert cdl("bright-film", "black")["slope"] == "0 0 0"
+    assert ray_png(8, 8).startswith(b"\x89PNG")
 
 
 needs_ffmpeg = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg not installed")
 
 
 @needs_ffmpeg
-def test_a_real_edit_is_rendered_with_every_accent(tmp_path) -> None:
+def test_a_resolve_script_is_written_for_the_whole_edit(tmp_path) -> None:
     def make(*arguments: str) -> None:
         subprocess.run(["ffmpeg", "-v", "error", "-y", *arguments], check=True, cwd=tmp_path)
 
     make("-f", "lavfi", "-i", "testsrc2=s=320x568:r=30:d=3", "a.mp4")
-    make("-f", "lavfi", "-i", "smptebars=s=640x360:d=1", "-frames:v", "1", "b.png")
     make("-f", "lavfi", "-i", "aevalsrc='0.8*sin(2*PI*90*t)*exp(-12*mod(t\\,0.6))':d=7",
          "beat.wav")
-    job = Job(
-        (tmp_path / "a.mp4", tmp_path / "b.png"), tmp_path / "out" / "edit.mp4",
-        tmp_path / "beat.wav", "hi | two words | stack: not looking back | hollow: wow | "
-        "type: home", "@me", "teal-orange", "vertical", 7.0, 0.25,
-    )
+    job = Job((tmp_path / "a.mp4",), tmp_path / "out", tmp_path / "beat.wav",
+              "hi | stack: not looking back | hollow: wow", "@me", "teal-orange", "", 7.0)
 
-    plan = render(job)
-    made = probe(job.output)
+    ready = prepare(job, support=tmp_path / "Support")
+    shots = ready.job["shots"]
 
-    assert {s.accent for s in plan.segments} >= set(ACCENTS[:6])
-    assert (made.width, made.height) == (270, 480) and made.has_audio
-    assert abs(made.seconds - 7.0) < 0.25
-    for accent in set(ACCENTS):
-        assert "[out]" in segment_filter(plan.segments[0].__class__(
-            0, 1, 0, 0, accent, 1.0), 270, 480, next(iter(GRADES)))
+    assert ready.script.name == "CHERRY Reel.lua" and "Utility" in ready.script.parts
+    assert (ready.job["width"], ready.job["height"]) == (1080, 1920)
+    assert shots[0]["at"] == 0 and shots[-1]["accent"] == "black"
+    assert all(a["at"] + a["frames"] == b["at"] for a, b in zip(shots, shots[1:], strict=False))
+    assert shots[-1]["at"] + shots[-1]["frames"] == ready.job["frames"] == 210
+    assert all(shot["texts"] for shot in shots)
+    script = ready.script.read_text(encoding="utf-8")
+    assert script.startswith("local JOB = {") and "AddFusionComp" in script
     with pytest.raises(ValueError):
-        render(Job((tmp_path / "a.mp4",), tmp_path / "a.mp4", tmp_path / "beat.wav"))
+        prepare(Job((tmp_path / "a.mp4",), tmp_path / "out", grade="neon"),
+                support=tmp_path / "Support")
 
 
-def test_the_tool_only_reads_shared_folders_and_never_overwrites(tmp_path) -> None:
+def test_the_tool_only_reads_shared_folders(tmp_path) -> None:
     shared = tmp_path / "shared"
     shared.mkdir()
     (shared / "clip.mp4").write_bytes(b"x")
@@ -112,14 +137,15 @@ def test_the_tool_only_reads_shared_folders_and_never_overwrites(tmp_path) -> No
     folders.add(shared)
     jobs: list[Job] = []
 
-    class Done:
-        segments = beats = captions = []
+    class Ready:
+        class plan:
+            segments = beats = []
 
-    executor = ReelToolExecutor(folders, run=lambda job, *_: jobs.append(job) or Done())
+    executor = ReelToolExecutor(folders, run=lambda job, *_: jobs.append(job) or Ready())
     tool = reel_tool_definitions(folders)[0]
-    asyncio.run(executor.execute(tool, {"clips": [str(shared / "clip.mp4")]}))
+    answer = asyncio.run(executor.execute(tool, {"clips": [str(shared / "clip.mp4")]}))
 
-    assert jobs[0].output == shared / "cherry-edits" / "clip-edit-1.mp4"
+    assert jobs[0].output_folder == shared / "cherry-edits" and "NOT built yet" in answer
     for bad in (tmp_path / "private.mp4", shared / "notes.txt"):
         with pytest.raises((ValueError, PermissionError)):
             executor.job({"clips": [str(bad)]})

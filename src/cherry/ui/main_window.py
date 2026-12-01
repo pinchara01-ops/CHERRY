@@ -1084,8 +1084,10 @@ class CherryMainWindow(QMainWindow):
             words = request.arguments.get("text") or "(no on-screen text)"
             text = (
                 f"May CHERRY edit a video from these files?\n\n{clips}\n\n"
-                f"On-screen text: {words}\n\nA new video is saved in a 'cherry-edits' "
-                "folder beside the first clip. Your originals are not changed."
+                f"On-screen text: {words}\n\nCHERRY adds a 'CHERRY Reel' script to "
+                "DaVinci Resolve. Running it saves your open project, builds the edit in a "
+                "new one and renders to a 'cherry-edits' folder. Your originals are not "
+                "changed."
             )
         else:
             text = f"Tool: {request.tool.name}\nRisk: {request.tool.risk.value}\n\n{arguments}"

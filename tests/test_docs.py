@@ -26,6 +26,12 @@ def test_every_documented_page_link_exists() -> None:
         assert page in readme and (ROOT / page).is_file()
 
 
+def test_the_packaged_app_includes_the_davinci_script() -> None:
+    build = (ROOT / "scripts" / "build.ps1").read_text(encoding="utf-8")
+
+    assert "davinci.lua" in build and (ROOT / "src/cherry/reel/davinci.lua").is_file()
+
+
 def test_the_readme_holds_both_levels_of_design() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
 
