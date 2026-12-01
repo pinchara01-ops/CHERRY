@@ -6,9 +6,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import httpx2
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
-from mcp.client.streamable_http import streamable_http_client
 
 from cherry.core.models import ToolRisk
 from cherry.core.tools import ToolDefinition
@@ -31,8 +28,31 @@ class McpProbeResult:
     error: str | None = None
 
 
+class McpUnavailable(RuntimeError):
+    """The MCP library cannot load on this computer."""
+
+
+def _load_mcp():
+    """Import the MCP library only when a connector is used.
+
+    Windows Application Control can refuse an unsigned file the library depends on.
+    That must switch off connectors, not stop CHERRY from starting.
+    """
+
+    try:
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        from mcp.client.streamable_http import streamable_http_client
+    except ImportError as error:
+        raise McpUnavailable(
+            f"MCP connectors are unavailable because Windows could not load a component: {error}"
+        ) from error
+    return ClientSession, StdioServerParameters, stdio_client, streamable_http_client
+
+
 @asynccontextmanager
 async def open_mcp_session(config: McpServerConfig, timeout_seconds: float = 12.0):
+    ClientSession, StdioServerParameters, stdio_client, streamable_http_client = _load_mcp()
     if config.transport is McpTransport.STDIO:
         parameters = StdioServerParameters(
             command=config.command or "",
@@ -60,32 +80,6 @@ async def open_mcp_session(config: McpServerConfig, timeout_seconds: float = 12.
             ) as session:
                 await session.initialize()
                 yield session
-
-
-async def _inspect_session(
-    config: McpServerConfig,
-    read_stream,
-    write_stream,
-    timeout_seconds: float,
-) -> McpProbeResult:
-    async with ClientSession(
-        read_stream,
-        write_stream,
-        read_timeout_seconds=timeout_seconds,
-    ) as session:
-        initialized = await session.initialize()
-        tools_result = await session.list_tools()
-        tools = tuple(
-            McpToolSummary(name=tool.name, description=tool.description)
-            for tool in tools_result.tools
-        )
-        return McpProbeResult(
-            server_id=config.id,
-            connected=True,
-            server_name=initialized.server_info.name,
-            protocol_version=initialized.protocol_version,
-            tools=tools,
-        )
 
 
 async def probe_server(
