@@ -53,7 +53,7 @@ from cherry.providers.voice_settings import VoiceSettings
 from cherry.runtime import desktop_tools
 from cherry.runtime.attachments import Attachment, attach_file, attach_text
 from cherry.runtime.companion import CompanionRuntime
-from cherry.runtime.links import find_links, is_safe, means_yes, without_links
+from cherry.runtime.links import find_links, is_safe, means_yes
 from cherry.runtime.memory import ConversationMemory
 from cherry.runtime.notes import Notebook
 from cherry.runtime.pipeline import ConsentRequest, TurnResult, TurnStatus
@@ -61,6 +61,7 @@ from cherry.runtime.point_watch import PointState, PointWatcher
 from cherry.runtime.preferences import Look, Personality, Preferences
 from cherry.runtime.shelf import ShelfStore
 from cherry.runtime.skills import Skill, SkillBook, SkillStopped, replay
+from cherry.runtime.speech import spoken_text
 from cherry.sharing.render import board_picture, screen_picture
 from cherry.sharing.room import StudyRoom
 from cherry.ui.add_provider_dialog import AddProviderDialog
@@ -1183,6 +1184,7 @@ class CherryMainWindow(QMainWindow):
             self.overlay.hide()
             return
         if state is PointState.CLICKED:
+            self.speaker.stop()  # they are already doing it
             label = watcher.point.label
             spoken = self._spoken
             self._clear_pointer()
@@ -1198,6 +1200,7 @@ class CherryMainWindow(QMainWindow):
             return
         if pressed and not self._over_cherry():
             # The user is opening something else: get out of its way.
+            self.speaker.stop()
             self._tag_dismissed = True
             self.overlay.hide()
             self.annotations.clear()
@@ -1270,7 +1273,13 @@ class CherryMainWindow(QMainWindow):
         self.overlay.hide()
         self._tag_dismissed = False
         if self.voice_settings.should_speak(self._spoken):
-            self.speaker.say(without_links(result.text))
+            self.speaker.say(
+                spoken_text(
+                    result.text,
+                    instruction=bool(result.point and not result.task_done),
+                    lesson=bool(result.board),
+                )
+            )
         if result.task_done and not result.point:
             self._show_state(PillState.HAPPY, 4)
         point = result.point
