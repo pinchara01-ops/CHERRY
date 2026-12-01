@@ -24,6 +24,39 @@ pauses and follow-ups such as "next" or "continue". **New task** clears it.
 
 The one setting is **CHERRY may act on screen: Ask first / Never**.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    ask["You<br/>type, talk, click"] --> loop
+    subgraph loop["CHERRY Turn Pipeline"]
+        direction LR
+        observe["Observe"] --> model["Model"] --> consent["Policy and<br/>consent"] --> act["One action"]
+        act --> observe
+    end
+    consent --> tools
+    subgraph tools["Tools (MCP contract)"]
+        screen["Screen and windows"]
+        files["Shared files"]
+        mcp["External MCP servers"]
+    end
+    loop --> answer["Answer, pointer,<br/>drawings, voice"]
+```
+
+| Tool group | Tools | Asks you first |
+|---|---|---|
+| Screen | `desktop_list_windows`, `desktop_wait`, `desktop_activate_window`, `desktop_click`, `desktop_type_text`, `desktop_press_keys` | Actions: once per task; delete, send or pay: every time |
+| Windows | `desktop_look_at_window` | Every time |
+| Files | `files_find`, `files_list`, `files_read`, `files_outline`, `files_show` | Only folders you share |
+| External | Any `stdio` or Streamable HTTP MCP server | By risk and trust |
+
+Built-in tools use the MCP tool contract and run inside CHERRY; external servers are called
+over the Model Context Protocol.
+
+- **[High and low level design](docs/architecture.md)**: components, turn sequence, consent,
+  protocols and data
+- **[Tool catalogue](docs/mcp-tools.md)**: every tool's schema, annotations, risk and consent
+
 ## Features
 
 - Cursor palette summoned with `Ctrl+Alt+Space`
@@ -137,8 +170,12 @@ src/cherry/
   runtime/        Turn Pipeline, memory, screen tools, pointing
   desktop/        desktop environment (Windows and fake), capture, UIA, input, overlay
   integrations/   MCP configuration, registry, client
-  providers/      model adapters and secure onboarding
-  ui/             companion window, palette, MCP Hub
+  files/          shared-folder search and reading
+  sharing/        study room server and viewer page
+  providers/      model adapters, voice and secure onboarding
+  ui/             companion, palette, boxes, portals, MCP Hub
+docs/             architecture and tool catalogue
+scripts/          Windows build, tool catalogue export
 tests/            unit, protocol and loop tests
 ```
 

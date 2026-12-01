@@ -26,6 +26,9 @@ Invoke-CheckedPython -m PyInstaller `
   --onedir `
   --name CHERRY `
   --hidden-import keyring.backends.Windows `
+  --hidden-import mcp `
+  --hidden-import mcp.client.stdio `
+  --hidden-import mcp.client.streamable_http `
   src/cherry/__main__.py
 
 if (-not (Test-Path "dist\CHERRY\CHERRY.exe")) {
