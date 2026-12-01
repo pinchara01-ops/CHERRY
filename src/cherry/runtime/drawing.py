@@ -65,3 +65,26 @@ def resolve_shapes(
         except ValueError:
             failed += 1
     return tuple(shapes), failed
+
+
+TARGET_RADIUS = 22
+"""Screen pixels around a pointed-at spot that has no listed control."""
+
+
+def highlight(
+    observation: Observation, element_id: str | None, point: tuple[int, int]
+) -> Shape:
+    """The mark that shows which thing is meant, when the model drew nothing itself."""
+
+    if element_id:
+        try:
+            bounds = observation.element(element_id).bounds
+        except ValueError:
+            bounds = None
+        if bounds and bounds.width >= 2 and bounds.height >= 2:
+            return Shape(ShapeKind.BOX, "", bounds)
+    x, y = point
+    around = Rect(
+        x - TARGET_RADIUS, y - TARGET_RADIUS, x + TARGET_RADIUS, y + TARGET_RADIUS
+    )
+    return Shape(ShapeKind.CIRCLE, "", around)

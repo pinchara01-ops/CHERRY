@@ -15,7 +15,7 @@ from cherry.core.board import Board
 from cherry.core.models import PolicyDecision, ScreenPermission, ToolRisk
 from cherry.core.observation import Observation, Rect
 from cherry.core.policy import ToolPolicyContext, evaluate_tool_policy
-from cherry.core.shapes import Shape
+from cherry.core.shapes import Shape, ShapeKind
 from cherry.core.tools import (
     ModelTurn,
     ToolCall,
@@ -26,7 +26,7 @@ from cherry.core.tools import (
 from cherry.desktop.environment import DesktopEnvironment
 from cherry.runtime import attachments, desktop_tools, safety, skills
 from cherry.runtime.context import system_prompt, user_message
-from cherry.runtime.drawing import resolve_shapes
+from cherry.runtime.drawing import highlight, resolve_shapes
 from cherry.runtime.memory import Exchange, Memory, TaskState, TaskStatus
 from cherry.runtime.notes import user_asked_for_note
 from cherry.runtime.reply import PointRequest, parse_reply, user_asked_to_remember
@@ -561,6 +561,7 @@ class TurnPipeline:
             self.progress(f"Could not place {unplaced} drawing(s).")
         if reply.board_failed:
             self.progress("Could not draw that diagram.")
+        self._demonstrate(shapes, observation)
         point = self._place_pointer(reply.point, observation)
         saved = reply.notes if user_asked_to_remember(request) else ()
         stickies = reply.stickies if user_asked_for_note(request) else ()
@@ -575,6 +576,9 @@ class TurnPipeline:
             [shape.label or shape.kind.value for shape in shapes],
             reply.board.summary() if reply.board else None,
         )
+        # Show, don't just tell: whatever is pointed at is also marked.
+        if point and not shapes:
+            shapes = (highlight(observation, reply.point.element_id, (point.x, point.y)),)
         if saved:
             # Shown to the user, so nothing is remembered behind their back.
             answer = f"{answer}\n(Saved to memory: {'; '.join(saved)})"
@@ -596,6 +600,30 @@ class TurnPipeline:
             else None,
             observation.image if shapes or point else None,
         )
+
+    def _demonstrate(self, shapes: tuple[Shape, ...], observation: Observation) -> None:
+        """Trace the first arrow with the pointer, to show a move. Nothing is pressed.
+
+        The user's own mouse movement or Esc ends the demonstration at once.
+        """
+
+        arrow = next(
+            (s for s in shapes if s.kind is ShapeKind.ARROW and s.start and s.end), None
+        )
+        if not arrow or observation.window_handle is None:
+            return
+        if not self.desktop.ensure_foreground(observation.window_handle):
+            return
+        self.progress("Watch the pointer...")
+        self.desktop.arm_takeover()
+        for number, spot in enumerate((arrow.start, arrow.end, arrow.start, arrow.end)):
+            if self.stop_requested.is_set() or self.desktop.takeover_reason(
+                include_pointer=number > 0
+            ):
+                return
+            self.desktop.move_pointer(*spot)
+            self.desktop.arm_takeover()
+            self.desktop.settle(0.45)
 
     def _place_pointer(
         self, requested: PointRequest | None, observation: Observation

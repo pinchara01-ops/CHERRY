@@ -532,7 +532,9 @@ See [docs/whackiest.md](docs/whackiest.md).
   sketches on your screen over what you shared; ask CHERRY to explain what they marked
 - **Flow shield:** after 90 seconds of steady work the screen edges frost and CHERRY holds its
   offers and classmate sketches until you pause
-- The pointer glides to its target so viewers can follow it
+- Shows more than it says: the pointer glides to the control, which is boxed, and a drag or
+  move is drawn as an arrow that the pointer traces without pressing anything
+- Spoken instructions are kept to a sentence or two and stop when you click
 - Pointing aimed with UI Automation control bounds, falling back to screenshot pixels for
   applications that draw their own interface
 - A fresh screenshot after every action for OpenAI, Anthropic and Ollama
