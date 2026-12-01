@@ -14,6 +14,7 @@ from cherry.integrations.executor import McpToolExecutor
 from cherry.integrations.registry import McpRegistry
 from cherry.providers.client import create_model_session
 from cherry.providers.registry import ProviderRegistry
+from cherry.reel import tool as reel_tool
 from cherry.runtime.attachments import Attachment
 from cherry.runtime.memory import ConversationMemory, Memory
 from cherry.runtime.pipeline import (
@@ -32,13 +33,21 @@ SessionFactory = Callable[..., ModelSession]
 class _ToolRouter:
     """Sends each non-screen tool to whoever runs it."""
 
-    def __init__(self, connectors: McpToolExecutor, folders: SharedFolders) -> None:
+    def __init__(
+        self,
+        connectors: McpToolExecutor,
+        folders: SharedFolders,
+        progress: ProgressCallback = lambda _message: None,
+    ) -> None:
         self.connectors = connectors
         self.files = file_tools.FileToolExecutor(folders)
+        self.reels = reel_tool.ReelToolExecutor(folders, progress)
 
     async def execute(self, tool: ToolDefinition, arguments: dict[str, Any]) -> str:
         if tool.source == file_tools.SOURCE:
             return await self.files.execute(tool, arguments)
+        if tool.source == reel_tool.SOURCE:
+            return await self.reels.execute(tool, arguments)
         return await self.connectors.execute(tool, arguments)
 
 
@@ -95,13 +104,16 @@ class CompanionRuntime:
             raise RuntimeError(problem)
         provider = self.providers.get(self.providers.active_provider_id)
         api_key = self.providers.get_api_key(provider.id)
-        executor = _ToolRouter(McpToolExecutor([]), self.folders)
+        executor = _ToolRouter(McpToolExecutor([]), self.folders, self.progress)
 
         async def tools_for(application: str) -> ToolSet:
             matched = self.servers.matching_servers(application)
             executor.connectors.servers.update({server.id: server for server in matched})
             catalog = await build_tool_catalog(matched)
-            local = file_tools.file_tool_definitions(self.folders)
+            local = [
+                *file_tools.file_tool_definitions(self.folders),
+                *reel_tool.reel_tool_definitions(self.folders),
+            ]
             return ToolSet((*local, *catalog.tools), catalog.warnings)
 
         pipeline = TurnPipeline(

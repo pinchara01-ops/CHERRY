@@ -37,6 +37,7 @@ The one setting is **CHERRY may act on screen: Ask first / Never**.
 | Screen | `desktop_list_windows`, `desktop_wait`, `desktop_activate_window`, `desktop_click`, `desktop_type_text`, `desktop_press_keys` | Actions: once per task; delete, send or pay: every time |
 | Windows | `desktop_look_at_window` | Every time |
 | Files | `files_find`, `files_list`, `files_read`, `files_outline`, `files_show` | Only folders you share |
+| Video | `reel_edit` | Every time; only files in shared folders |
 | External | Any `stdio` or Streamable HTTP MCP server | By risk and trust |
 
 Built-in tools use the MCP tool contract and run inside CHERRY; external servers are called
@@ -532,6 +533,9 @@ See [docs/whackiest.md](docs/whackiest.md).
   sketches on your screen over what you shared; ask CHERRY to explain what they marked
 - **Flow shield:** after 90 seconds of steady work the screen edges frost and CHERRY holds its
   offers and classmate sketches until you pause
+- **Reel editor:** share the folder holding your clips and say "I shot a video, edit it like
+  that". CHERRY cuts on the audio spikes and adds a grade, kinetic typography, hollow flashing
+  letters, light rays and flashes. See [docs/reel-editor.md](docs/reel-editor.md)
 - Shows more than it says: the pointer glides to the control, which is boxed, and a drag or
   move is drawn as an arrow that the pointer traces without pressing anything
 - Spoken instructions are kept to a sentence or two and stop when you click

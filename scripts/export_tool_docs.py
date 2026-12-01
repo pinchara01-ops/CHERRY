@@ -16,6 +16,7 @@ from cherry.core.models import PolicyDecision, ScreenPermission, ToolRisk  # noq
 from cherry.core.policy import ToolPolicyContext, evaluate_tool_policy  # noqa: E402
 from cherry.core.tools import ToolDefinition  # noqa: E402
 from cherry.files.tools import file_tool_definitions  # noqa: E402
+from cherry.reel.tool import reel_tool_definitions  # noqa: E402
 from cherry.runtime import desktop_tools  # noqa: E402
 
 TARGET = ROOT / "docs" / "mcp-tools.md"
@@ -67,6 +68,11 @@ def catalogue() -> list[tuple[str, str, list[ToolDefinition]]]:
             "Files",
             "Read-only access to folders you share. Offered only when a folder is shared.",
             file_tool_definitions(_ExampleFolders()),
+        ),
+        (
+            "Video",
+            "Edit clips from a shared folder into a beat-synced reel. Needs FFmpeg.",
+            reel_tool_definitions(_ExampleFolders()),
         ),
     ]
 

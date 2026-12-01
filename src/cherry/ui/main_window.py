@@ -1079,6 +1079,14 @@ class CherryMainWindow(QMainWindow):
                 f"May CHERRY look at this other window?\n\n{name}\n\n"
                 "A picture of it is sent to your model provider."
             )
+        elif request.tool.name == "reel_edit":
+            clips = "\n".join(str(item) for item in request.arguments.get("clips", []))
+            words = request.arguments.get("text") or "(no on-screen text)"
+            text = (
+                f"May CHERRY edit a video from these files?\n\n{clips}\n\n"
+                f"On-screen text: {words}\n\nA new video is saved in a 'cherry-edits' "
+                "folder beside the first clip. Your originals are not changed."
+            )
         else:
             text = f"Tool: {request.tool.name}\nRisk: {request.tool.risk.value}\n\n{arguments}"
         dialog = QMessageBox(

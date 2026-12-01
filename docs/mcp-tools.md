@@ -26,6 +26,7 @@ Context Protocol tool: `name`, `description`, `inputSchema` and `annotations`.
 | [`files_read`](#files_read) | Files | `read` | No |
 | [`files_outline`](#files_outline) | Files | `read` | No |
 | [`files_show`](#files_show) | Files | `write` | No |
+| [`reel_edit`](#reel_edit) | Video | `external` | Every call |
 
 Actions that look like deleting, sending or paying are approved **one at a time**,
 even after a task was allowed. See [architecture](../README.md#consent-and-risk).
@@ -417,6 +418,76 @@ Read-only access to folders you share. Offered only when a folder is shared.
     "readOnlyHint": false,
     "destructiveHint": false,
     "openWorldHint": false
+  }
+}
+```
+
+## Video tools
+
+Edit clips from a shared folder into a beat-synced reel. Needs FFmpeg.
+
+### `reel_edit`
+
+```json
+{
+  "name": "reel_edit",
+  "description": "Edit the user's clips into a beat-synced reel: cuts on audio spikes, colour grade, kinetic typography, hollow flashing letters, light rays and flashes. Use when the user says they shot or recorded a video and wants it edited like that. Find the files with files_find; ask for the on-screen words if none were given. Writes a new video and never changes the originals.",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "clips": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 1,
+        "maxItems": 30,
+        "description": "Full paths of videos or pictures, in the order to use them."
+      },
+      "music": {
+        "type": "string",
+        "description": "Full path of the track to cut to. Omit to use the first clip's sound."
+      },
+      "text": {
+        "type": "string",
+        "description": "The user's on-screen phrases split by \"|\". A phrase may start with a look: word, punch, question, giant, stack, type, hollow. Use only words the user gave; never write song lyrics."
+      },
+      "handle": {
+        "type": "string",
+        "description": "Name for the end card, if the user wants one."
+      },
+      "grade": {
+        "type": "string",
+        "enum": [
+          "teal-orange",
+          "bright-film",
+          "punchy"
+        ]
+      },
+      "shape": {
+        "type": "string",
+        "enum": [
+          "vertical",
+          "wide",
+          "square",
+          "classic"
+        ]
+      },
+      "seconds": {
+        "type": "number",
+        "minimum": 3,
+        "maximum": 90
+      }
+    },
+    "required": [
+      "clips"
+    ],
+    "additionalProperties": false
+  },
+  "annotations": {
+    "readOnlyHint": false,
+    "destructiveHint": false,
+    "openWorldHint": true
   }
 }
 ```
