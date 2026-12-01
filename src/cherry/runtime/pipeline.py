@@ -23,10 +23,11 @@ from cherry.core.tools import (
     ToolExecutionRecord,
 )
 from cherry.desktop.environment import DesktopEnvironment
-from cherry.runtime import attachments, desktop_tools, safety
+from cherry.runtime import attachments, desktop_tools, safety, skills
 from cherry.runtime.context import system_prompt, user_message
 from cherry.runtime.drawing import resolve_shapes
 from cherry.runtime.memory import Exchange, Memory, TaskState, TaskStatus
+from cherry.runtime.notes import user_asked_for_note
 from cherry.runtime.reply import PointRequest, parse_reply, user_asked_to_remember
 
 MAXIMUM_STEPS = 12
@@ -123,6 +124,11 @@ class TurnResult:
     """The observed window the shapes were drawn against."""
     window_handle: int | None = None
     board: Board | None = None
+    stickies: tuple[tuple[str, float | None], ...] = ()
+    flow: skills.Run | None = None
+    """The screen actions of a finished task, if every one of them could be repeated."""
+    screen_image: str | None = None
+    """The screenshot the shapes were drawn against, for sharing."""
 
 
 ToolProvider = Callable[[str], Awaitable[ToolSet]]
@@ -186,6 +192,10 @@ class TurnPipeline:
         # Single risky actions the user approved but which could not run yet.
         self._approved: set[tuple] = set()
         records: list[ToolExecutionRecord] = []
+        # Repeatable steps; None once something cannot be replayed.
+        self._steps: list[skills.Step] | None = []
+        self._flow_application = ""
+        self._references: list[str] = []
         warnings: tuple[str, ...] = ()
         steps = 0
         try:
@@ -234,11 +244,18 @@ class TurnPipeline:
                 observation = await asyncio.to_thread(self.desktop.observe)
                 self.desktop.arm_takeover()
                 self.progress(f"Step {steps}: checking the result...")
+                follow_up = f"{task.describe()}\n\n{observation.describe()}"
+                extra = {}
+                if self._references:
+                    extra["references"] = tuple(self._references)
+                    follow_up += "\nThe other window you asked to see is pictured last."
+                    self._references = []
                 turn = await session.continue_with_results(
                     results,
                     tools,
-                    f"{task.describe()}\n\n{observation.describe()}",
+                    follow_up,
                     observation.image,
+                    **extra,
                 )
         except _Paused as pause:
             return self._pause(request, str(pause), records, steps, warnings)
@@ -330,9 +347,10 @@ class TurnPipeline:
             # Stop may have been pressed while a consent question was open.
             self._check_stop(include_pointer=False)
             result, record = await self._execute(tool, call, observation)
+            self._note_step(tool, call, observation, result)
             results.append(result)
             records.append(record)
-            if changes_state:
+            if changes_state and tool.source != desktop_tools.WINDOWS_SOURCE:
                 acted = True
                 if not result.is_error:
                     task.last_action = desktop_tools.describe_action(
@@ -342,6 +360,29 @@ class TurnPipeline:
                 # CHERRY itself just moved the pointer.
                 self.desktop.arm_takeover()
         return results
+
+    def _note_step(
+        self,
+        tool: ToolDefinition,
+        call: ToolCall,
+        observation: Observation,
+        result: ToolCallResult,
+    ) -> None:
+        if self._steps is None or tool.risk is ToolRisk.READ:
+            return
+        if result.is_error:
+            return  # a failed try is not part of the flow
+        step = (
+            skills.step_from_action(tool.name, call.arguments, observation)
+            if tool.source == desktop_tools.SOURCE
+            else None
+        )
+        application = observation.application
+        if step is None or (self._steps and application != self._flow_application):
+            self._steps = None
+            return
+        self._flow_application = application
+        self._steps.append(step)
 
     async def _confirm(
         self,
@@ -439,7 +480,14 @@ class TurnPipeline:
         self.progress(f"Running {description}...")
         failed = False
         try:
-            if tool.source == desktop_tools.SOURCE:
+            if tool.source == desktop_tools.WINDOWS_SOURCE:
+                seen = await asyncio.to_thread(
+                    self.desktop.look_at_window, int(call.arguments["window_handle"])
+                )
+                if seen.image:
+                    self._references.append(seen.image)
+                output = seen.describe().replace("CURRENT SCREEN", "OTHER WINDOW", 1)
+            elif tool.source == desktop_tools.SOURCE:
                 output = await asyncio.to_thread(
                     desktop_tools.run_desktop_tool,
                     self.desktop,
@@ -487,6 +535,7 @@ class TurnPipeline:
             self.progress("Could not draw that diagram.")
         point = self._place_pointer(reply.point, observation)
         saved = reply.notes if user_asked_to_remember(request) else ()
+        stickies = reply.stickies if user_asked_for_note(request) else ()
         for note in saved:
             self.memory.add_note(note)
         answer = reply.text or (point.label if point else "The model returned no text.")
@@ -510,9 +559,14 @@ class TurnPipeline:
             reply.task_done,
             warnings,
             shapes,
-            observation.bounds if shapes else None,
+            observation.bounds if shapes or point else None,
             observation.window_handle,
             reply.board,
+            stickies,
+            skills.Run(request, self._flow_application, list(self._steps))
+            if self._steps and reply.task_done
+            else None,
+            observation.image if shapes or point else None,
         )
 
     def _place_pointer(

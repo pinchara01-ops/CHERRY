@@ -14,8 +14,10 @@ from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -27,6 +29,8 @@ from PySide6.QtWidgets import (
 )
 
 from cherry.core.models import ScreenPermission
+from cherry.core.observation import Rect
+from cherry.core.shapes import Shape, ShapeKind
 from cherry.desktop.annotations import AnnotationOverlay
 from cherry.desktop.capture import exclude_from_capture, set_visible_in_recordings
 from cherry.desktop.overlay import CursorCompanionOverlay, to_logical
@@ -43,13 +47,18 @@ from cherry.providers.models import ProviderKind
 from cherry.providers.registry import ProviderRegistry
 from cherry.providers.transcription import transcribe_audio
 from cherry.providers.voice_settings import VoiceSettings
+from cherry.runtime import desktop_tools
 from cherry.runtime.attachments import Attachment, attach_file, attach_text
 from cherry.runtime.companion import CompanionRuntime
 from cherry.runtime.links import find_links, is_safe, means_yes, without_links
 from cherry.runtime.memory import ConversationMemory
+from cherry.runtime.notes import Notebook
 from cherry.runtime.pipeline import ConsentRequest, TurnResult, TurnStatus
 from cherry.runtime.point_watch import PointState, PointWatcher
 from cherry.runtime.preferences import Look, Personality, Preferences
+from cherry.runtime.skills import Skill, SkillBook, SkillStopped, replay
+from cherry.sharing.render import board_picture, screen_picture
+from cherry.sharing.room import StudyRoom
 from cherry.ui.add_provider_dialog import AddProviderDialog
 from cherry.ui.add_server_dialog import AddServerDialog
 from cherry.ui.character_tab import CharacterTab
@@ -58,9 +67,12 @@ from cherry.ui.cursor_palette import CursorPalette
 from cherry.ui.files_tab import FilesTab
 from cherry.ui.instruction_panel import InstructionPanel
 from cherry.ui.memory_dialog import MemoryDialog
+from cherry.ui.movable import Positions
 from cherry.ui.offer_bubble import OfferBubble
 from cherry.ui.pill import CherryPill, PillState
+from cherry.ui.room_card import RoomCard
 from cherry.ui.speaker import Speaker
+from cherry.ui.sticky import StickyBoard
 from cherry.ui.stop_button import StopButton
 from cherry.ui.voice_tab import VoiceTab
 from cherry.ui.whiteboard import Whiteboard
@@ -90,6 +102,8 @@ class AgentSignals(QObject):
     consent_requested = Signal(object)
     transcription_finished = Signal(str)
     transcription_failed = Signal(str)
+    skill_finished = Signal(str)
+    classmate_pointed = Signal(float, float)
 
 
 @dataclass(slots=True)
@@ -109,14 +123,20 @@ class CherryMainWindow(QMainWindow):
         folders: SharedFolders | None = None,
         pill_store: Path | None = None,
         preferences: Preferences | None = None,
+        positions: Positions | None = None,
+        notebook: Notebook | None = None,
+        skill_book: SkillBook | None = None,
     ) -> None:
         super().__init__()
+        self.positions = positions or Positions()
+        self.skill_book = skill_book or SkillBook()
+        self._skill_draft: Skill | None = None
         self.registry = registry
         self.provider_registry = provider_registry or ProviderRegistry()
         self._updating_provider_selection = False
         self.overlay = CursorCompanionOverlay()
         self.annotations = AnnotationOverlay()
-        self.whiteboard = Whiteboard()
+        self.whiteboard = Whiteboard(self.positions)
         self.whiteboard.next_requested.connect(self._next_lesson_step)
         self.drawing: TurnResult | None = None
         self._drawing_window: ActiveWindow | None = None
@@ -139,8 +159,18 @@ class CherryMainWindow(QMainWindow):
         self.agent_running = False
         self._requested_from_window = False
         self._stop_requested = threading.Event()
-        self.stop_button = StopButton()
+        self.stop_button = StopButton(self.positions)
         self.stop_button.clicked.connect(self.stop_cherry)
+        self.stop_button.moved.connect(self._follow_stop_button)
+        self.notes = StickyBoard(notebook or Notebook(), self)
+        self.notes.rang.connect(self._reminder_rang)
+        self.agent_signals.skill_finished.connect(self._skill_finished)
+        self.agent_signals.classmate_pointed.connect(self._classmate_pointed)
+        self.room = StudyRoom(self.agent_signals.classmate_pointed.emit)
+        self.room_card = RoomCard(self.positions)
+        self.room_card.close_requested.connect(self.close_study_room)
+        self.remote_marks = AnnotationOverlay()
+        self._shared_area: Rect | None = None
         self.point_watcher: PointWatcher | None = None
         self._include_screenshot = True
         self.desktop = WindowsDesktop(include_screenshot=lambda: self._include_screenshot)
@@ -166,7 +196,7 @@ class CherryMainWindow(QMainWindow):
         self.speaker.speaking_changed.connect(self._speaking_changed)
         self.speaker.failed.connect(self._voice_problem)
         self.hold_to_talk = HoldToTalk(self.voice_settings.shortcut)
-        self.instructions = InstructionPanel()
+        self.instructions = InstructionPanel(self.positions)
         # Whether this conversation is being spoken, so follow-ups are spoken too.
         self._spoken = False
         self._tag_dismissed = False
@@ -175,7 +205,10 @@ class CherryMainWindow(QMainWindow):
         self._pill_store = pill_store
         self.pill = self._make_presence()
         self.instructions.open_requested.connect(self.open_link)
-        self.offer = OfferBubble()
+        self.offer = OfferBubble(self.positions)
+        self.skill_offer = OfferBubble(self.positions, "skill-offer", "Save skill")
+        self.skill_offer.accepted.connect(self._save_skill_draft)
+        self.skill_offer.declined.connect(self._refuse_skill_draft)
         self.offer.accepted.connect(self._accept_offer)
         self.offer.declined.connect(self._decline_offer)
         self.stuck = StuckDetector()
@@ -214,6 +247,10 @@ class CherryMainWindow(QMainWindow):
         self.stuck_timer = QTimer(self)
         self.stuck_timer.timeout.connect(self._poll_stuck)
         self.stuck_timer.start(2000)
+        self.reminder_timer = QTimer(self)
+        self.reminder_timer.timeout.connect(self.notes.check_reminders)
+        self.reminder_timer.start(5000)
+        self.notes.show_all()
         self._refresh_active_window()
         self._refresh_provider_table()
         self._refresh_server_table()
@@ -305,6 +342,29 @@ class CherryMainWindow(QMainWindow):
         action_row.addWidget(inspect_button)
         action_row.addStretch()
 
+        extra_row = QHBoxLayout()
+        note_button = QPushButton("New sticky note")
+        note_button.clicked.connect(self.new_note)
+        self.notes_button = QPushButton("Show notes")
+        self.notes_button.clicked.connect(self.notes.show_all)
+        hide_notes_button = QPushButton("Hide notes")
+        hide_notes_button.clicked.connect(self.notes.hide_all)
+        skills_button = QPushButton("Skills")
+        skills_menu = QMenu(skills_button)
+        skills_menu.aboutToShow.connect(lambda: self._fill_skills_menu(skills_menu))
+        skills_button.setMenu(skills_menu)
+        self.room_button = QPushButton("Open study room")
+        self.room_button.clicked.connect(self.toggle_study_room)
+        for widget in (
+            note_button,
+            self.notes_button,
+            hide_notes_button,
+            skills_button,
+            self.room_button,
+        ):
+            extra_row.addWidget(widget)
+        extra_row.addStretch()
+
         self.status_label = QLabel("Ready. Choose a model and ask.")
         self.status_label.setWordWrap(True)
         self.status_label.setStyleSheet("padding: 12px; color: #ffd0da;")
@@ -320,6 +380,7 @@ class CherryMainWindow(QMainWindow):
         layout.addLayout(mode_row)
         layout.addWidget(self.prompt_input)
         layout.addLayout(action_row)
+        layout.addLayout(extra_row)
         layout.addWidget(self.status_label)
         layout.addWidget(self.response_view, 1)
         return page
@@ -473,6 +534,10 @@ class CherryMainWindow(QMainWindow):
             self.open_link(self.instructions.link)
             return
         self.offer.hide()
+        skill = self.skill_book.named(prompt)
+        if skill:
+            self.run_skill(skill)
+            return
         problem = self.runtime.configuration_problem()
         if problem:
             self.show()
@@ -606,6 +671,15 @@ class CherryMainWindow(QMainWindow):
         offers.setCheckable(True)
         offers.setChecked(self.preferences.offer_help)
         offers.toggled.connect(self.character_tab.offer_input.setChecked)
+        menu.addSeparator()
+        menu.addAction("New sticky note", self.new_note)
+        menu.addAction("Show sticky notes", self.notes.show_all)
+        menu.addAction("Hide sticky notes", self.notes.hide_all)
+        self._fill_skills_menu(menu.addMenu("Skills"))
+        menu.addAction(
+            "Close study room" if self.room.open else "Open study room",
+            self.toggle_study_room,
+        )
         menu.addSeparator()
         menu.addAction("Memory", self._show_memory)
         for name in ("Files", "Voice", "Character", "MCP Hub", "Models"):
@@ -770,7 +844,8 @@ class CherryMainWindow(QMainWindow):
         if not screen:
             return
         area = screen.availableGeometry()
-        self.overlay.caption(QPoint(area.center().x(), area.bottom() - 76), message)
+        anchor = self._caption_anchor() or QPoint(area.center().x(), area.bottom() - 76)
+        self.overlay.caption(anchor, message)
         QTimer.singleShot(seconds * 1000, lambda: self._dismiss_notice(message))
 
     def _dismiss_notice(self, message: str) -> None:
@@ -882,6 +957,20 @@ class CherryMainWindow(QMainWindow):
                 "This may delete, send or spend something.\n\n"
                 f"{request.reason}\n\nAction: {request.description}\n"
                 f"For: {request.request}\n\nAllow this one action?"
+            )
+        elif request.tool.name == desktop_tools.LOOK:
+            handle = request.arguments.get("window_handle")
+            name = next(
+                (
+                    f"{window.title or 'Untitled'}  ({window.executable_name})"
+                    for window in self.desktop.list_windows()
+                    if window.handle == handle
+                ),
+                "another window",
+            )
+            text = (
+                f"May CHERRY look at this other window?\n\n{name}\n\n"
+                "A picture of it is sent to your model provider."
             )
         else:
             text = f"Tool: {request.tool.name}\nRisk: {request.tool.risk.value}\n\n{arguments}"
@@ -1062,6 +1151,9 @@ class CherryMainWindow(QMainWindow):
         if save_error:
             lines.extend(["", f"Memory was not saved to disk: {save_error}"])
         self.response_view.setPlainText("\n".join(lines))
+        self._add_stickies(result)
+        self._share(result)
+        self._notice_repeats(result)
         self.status_label.setText(
             {
                 TurnStatus.ANSWERED: f"Answered after {result.steps} action step(s).",
@@ -1131,6 +1223,254 @@ class CherryMainWindow(QMainWindow):
             f"{error}\n\nCheck the model endpoint, API key, and MCP connection."
         )
         self._restore_window()
+
+    # --- sticky notes ---
+
+    def new_note(self) -> None:
+        try:
+            widget = self.notes.add("New note")
+        except ValueError as error:
+            self._notice(str(error))
+            return
+        widget.activateWindow()
+        widget.editor.setFocus()
+        widget.editor.selectAll()
+
+    def _add_stickies(self, result: TurnResult) -> None:
+        for text, minutes in result.stickies:
+            try:
+                self.notes.add(text, minutes)
+            except ValueError as error:
+                self._notice(str(error))
+                return
+
+    def _reminder_rang(self, text: str) -> None:
+        self._notice(f"Reminder: {text[:200]}", seconds=15)
+        if self.voice_settings.should_speak(False):
+            self.speaker.say(f"Reminder. {text[:200]}")
+
+    # --- skills ---
+
+    def _notice_repeats(self, result: TurnResult) -> None:
+        if not result.flow:
+            return
+        draft = self.skill_book.record(result.flow)
+        if not draft:
+            return
+        self._skill_draft = draft
+        steps = ", then ".join(step.describe() for step in draft.steps)
+        self.skill_offer.offer(
+            f"You have done this a few times: {steps[:220]}. Save it as a skill? "
+            "It then runs without using the model.",
+            self.pill.geometry(),
+        )
+
+    def _save_skill_draft(self) -> None:
+        draft, self._skill_draft = self._skill_draft, None
+        if not draft:
+            return
+        name, accepted = QInputDialog.getText(
+            None, "Save skill", "Name it (you can type or say this to run it):", text=draft.name
+        )
+        if accepted and name.strip():
+            draft.name = name.strip()[:60]
+            self.skill_book.add(draft)
+            self._notice(f"Saved. Say or type: run {draft.name}", seconds=8)
+
+    def _refuse_skill_draft(self) -> None:
+        if self._skill_draft:
+            self.skill_book.refuse(self._skill_draft)
+            self._skill_draft = None
+
+    def _fill_skills_menu(self, menu: QMenu) -> None:
+        menu.clear()
+        if not self.skill_book.skills:
+            empty = menu.addAction("None yet: CHERRY offers one when you repeat a task")
+            empty.setEnabled(False)
+            return
+        for skill in self.skill_book.skills:
+            menu.addAction(f"Run: {skill.name}", lambda skill=skill: self.run_skill(skill))
+        delete = menu.addMenu("Delete a skill")
+        for skill in self.skill_book.skills:
+            delete.addAction(skill.name, lambda skill=skill: self._delete_skill(skill))
+
+    def _delete_skill(self, skill: Skill) -> None:
+        answer = QMessageBox.question(None, "Delete skill", f"Delete the skill '{skill.name}'?")
+        if answer == QMessageBox.StandardButton.Yes:
+            self.skill_book.remove(skill)
+
+    def _confirm_skill(self, skill: Skill) -> dict[int, str] | None:
+        """Show the steps and collect any text that changes. None means cancelled."""
+
+        if ScreenPermission(self.permission_input.currentData()) is not ScreenPermission.ASK:
+            self._notice("Allow CHERRY to act on screen before running a skill.")
+            return None
+        steps = "\n".join(f"{n}. {step.describe()}" for n, step in enumerate(skill.steps, 1))
+        answer = QMessageBox.question(
+            None,
+            "Run skill",
+            f"Run '{skill.name}' in {skill.application}?\n\n{steps}\n\n"
+            "Press Esc or move the mouse at any time to take over.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return None
+        texts: dict[int, str] = {}
+        for number, step in enumerate(skill.steps, 1):
+            if step.ask_text:
+                text, accepted = QInputDialog.getText(
+                    None, skill.name, f"Step {number}: what should I type?"
+                )
+                if not accepted:
+                    return None
+                texts[number] = text
+        return texts
+
+    def run_skill(self, skill: Skill) -> None:
+        if self.agent_running:
+            return
+        texts = self._confirm_skill(skill)
+        if texts is None:
+            return
+        self._clear_pointer()
+        self.agent_running = True
+        self._stop_requested = stop = threading.Event()
+        self.stop_button.summon()
+        self.pill.set_state(PillState.THINKING)
+        self.run_button.setEnabled(False)
+        self._return_to_target(True)
+        self.hide()
+
+        def confirm(description: str, reason: str) -> bool:
+            return self._request_consent(
+                ConsentRequest(
+                    None,
+                    {},
+                    description,
+                    skill.name,
+                    f"Skill: {skill.name}",
+                    covers_task=False,
+                    reason=reason,
+                )
+            )
+
+        def work() -> None:
+            try:
+                done = replay(
+                    skill,
+                    self.desktop,
+                    texts,
+                    confirm=confirm,
+                    stopped=stop.is_set,
+                    progress=self.agent_signals.progress.emit,
+                )
+                message = f"Skill '{skill.name}' finished {done} steps without using the model."
+            except SkillStopped as reason:
+                message = f"Skill '{skill.name}' stopped: {reason}."
+            except Exception as error:
+                message = f"Skill '{skill.name}' failed: {str(error) or type(error).__name__}"
+            self.agent_signals.skill_finished.emit(message)
+
+        thread = threading.Thread(target=work, daemon=True, name="cherry-skill")
+        QTimer.singleShot(200, lambda: thread.start())
+
+    def _skill_finished(self, message: str) -> None:
+        self.agent_running = False
+        self.pill.set_state(PillState.IDLE)
+        self.stop_button.hide()
+        self.run_button.setEnabled(True)
+        self.response_view.setPlainText(message)
+        self._notice(message, seconds=8)
+
+    # --- study room ---
+
+    def toggle_study_room(self) -> None:
+        if self.room.open:
+            self.close_study_room()
+            return
+        answer = QMessageBox.question(
+            None,
+            "Open study room",
+            "People on the same Wi-Fi or network who have the link can watch, until you "
+            "close the room:\n\n"
+            "- CHERRY's whiteboard and its written explanation\n"
+            "- a picture of the window CHERRY highlights or points at\n\n"
+            "They can tap that picture to point at a spot. They cannot control this "
+            "computer. The connection is not encrypted, so use a network you trust.\n\n"
+            "Windows may ask whether to allow CHERRY on the network; that is your choice.\n\n"
+            "Open the room?",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            link = self.room.start()
+        except OSError as error:
+            self._notice(f"Could not open the room: {error}", seconds=8)
+            return
+        self.room_card.present(link)
+        self.room_card.copy()
+        self.room_button.setText("Close study room")
+        self._notice("Study room open. The link is copied; paste it to your classmate.", 8)
+
+    def close_study_room(self) -> None:
+        self.room.stop()
+        self.room_card.hide()
+        self.remote_marks.clear()
+        self._shared_area = None
+        self.room_button.setText("Open study room")
+        self.status_label.setText("Study room closed.")
+
+    def _share(self, result: TurnResult) -> None:
+        if not self.room.open:
+            return
+        changes: dict[str, str | None] = {}
+        if result.board:
+            changes["board"] = board_picture(result.board)
+        if result.screen_image and result.area:
+            point = result.point
+            changes["screen"] = screen_picture(
+                result.screen_image,
+                result.area,
+                result.shapes,
+                (point.x, point.y, point.label) if point else None,
+            )
+            self._shared_area = result.area
+        # Only answers that came with a drawing are shared; other chat stays private.
+        if changes:
+            changes["caption"] = result.text
+            self.room.publish(**changes)
+
+    def _classmate_pointed(self, x: float, y: float) -> None:
+        area = self._shared_area
+        if not area:
+            return
+        px = area.left + round(x * area.width)
+        py = area.top + round(y * area.height)
+        shape = Shape(ShapeKind.CIRCLE, "Classmate", Rect(px - 26, py - 26, px + 26, py + 26))
+        self.remote_marks.draw((shape,), area)
+        shown = self._remote_ping = object()
+        QTimer.singleShot(
+            5000,
+            lambda: self.remote_marks.clear() if shown is self._remote_ping else None,
+        )
+
+    # --- captions ---
+
+    def _caption_anchor(self) -> QPoint | None:
+        """Above the Stop button, wherever the user has dragged it."""
+
+        if self.stop_button.isVisible():
+            button = self.stop_button.geometry()
+        else:
+            place = self.stop_button.mover.chosen
+            if place is None:
+                return None
+            button = self.stop_button.geometry()
+            button.moveTopLeft(place)
+        return QPoint(button.center().x(), button.top() - 12)
+
+    def _follow_stop_button(self) -> None:
+        if self.agent_running and self.overlay.isVisible():
+            self._show_caption(self.overlay.label)
 
     def _show_matching_servers(self) -> None:
         if not self.active_window:

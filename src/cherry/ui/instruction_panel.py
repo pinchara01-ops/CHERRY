@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from cherry.desktop.capture import exclude_from_capture
 from cherry.runtime.links import as_rich_text, find_links, site_name
+from cherry.ui.movable import Mover, Positions, on_screen
 
 WIDTH = 380
 MINIMUM_HEIGHT = 120
@@ -62,7 +63,7 @@ class InstructionPanel(QWidget):
 
     open_requested = Signal(str)
 
-    def __init__(self) -> None:
+    def __init__(self, positions: Positions | None = None) -> None:
         super().__init__()
         self.setObjectName("instructions")
         self.setWindowFlags(
@@ -85,9 +86,6 @@ class InstructionPanel(QWidget):
             " min-height: 28px; }"
             "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
         )
-        self._drag_from: QPoint | None = None
-        self._moved_to: QPoint | None = None
-
         self.heading = QLabel()
         self.heading.setObjectName("heading")
         self.heading.setWordWrap(True)
@@ -135,6 +133,7 @@ class InstructionPanel(QWidget):
         answers.addStretch()
         layout.addWidget(self.question)
         layout.addLayout(answers)
+        self.mover = Mover(self, "instructions", positions, (self.heading,))
 
     def present(self, heading: str, text: str, target: QPoint | None = None) -> None:
         screen = (
@@ -161,10 +160,11 @@ class InstructionPanel(QWidget):
         height = max(MINIMUM_HEIGHT, min(MAXIMUM_HEIGHT, needed + 76)) + extra
         self.setFixedSize(WIDTH, height)
         position = dock_position(screen.availableGeometry(), (WIDTH, height), target)
-        if self._moved_to is not None:
-            chosen = QRect(self._moved_to, QSize(WIDTH, height))
+        if self.mover.chosen is not None:
+            remembered = on_screen(self.mover.chosen, WIDTH, height)
+            chosen = QRect(remembered, QSize(WIDTH, height))
             if target is None or not chosen.intersects(_menu_room(target)):
-                position = self._moved_to
+                position = remembered
         self.move(position)
         self.scroll.verticalScrollBar().setValue(0)
         self.show()
@@ -175,16 +175,3 @@ class InstructionPanel(QWidget):
         self.link = ""
         for widget in (self.question, self.open_button, self.skip_button):
             widget.hide()
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_from = event.globalPosition().toPoint() - self.pos()
-
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        if self._drag_from is not None:
-            self.move(event.globalPosition().toPoint() - self._drag_from)
-            self._moved_to = self.pos()
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
-        del event
-        self._drag_from = None

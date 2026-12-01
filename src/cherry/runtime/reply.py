@@ -6,7 +6,10 @@ from dataclasses import dataclass
 from cherry.core.board import Board, parse_board
 from cherry.core.shapes import ShapeKind
 
-_TAG = re.compile(r"\[(POINT|TASK|GOAL|REMEMBER|BOX|CIRCLE|ARROW):([^\[\]]*)\]", re.IGNORECASE)
+_TAG = re.compile(
+    r"\[(POINT|TASK|GOAL|REMEMBER|STICKY|REMIND|BOX|CIRCLE|ARROW):([^\[\]]*)\]",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +39,8 @@ class Reply:
     notes: tuple[str, ...] = ()
     board: Board | None = None
     board_failed: bool = False
+    stickies: tuple[tuple[str, float | None], ...] = ()
+    """(text, minutes until the reminder, or None)."""
 
 
 # JSON holds brackets, so the board is a block taken out before the other tags are read.
@@ -110,6 +115,7 @@ def parse_reply(text: str) -> Reply:
     goal = None
     drawings: list[DrawRequest] = []
     notes: list[str] = []
+    stickies: list[tuple[str, float | None]] = []
     blocks = _BOARD.findall(text)
     board = parse_board(blocks[-1]) if blocks else None
     text = _BOARD.sub("", text)
@@ -121,6 +127,17 @@ def parse_reply(text: str) -> Reply:
             task_done = body.strip().casefold() == "done"
         elif kind == "GOAL":
             goal = body.strip() or goal
+        elif kind == "STICKY":
+            if body.strip():
+                stickies.append((body.strip(), None))
+        elif kind == "REMIND":
+            when, _, words = body.partition(":")
+            try:
+                minutes = float(when.strip())
+            except ValueError:
+                continue
+            if words.strip() and 0 < minutes < 10**6:
+                stickies.append((words.strip(), minutes))
         elif kind == "REMEMBER":
             if body.strip():
                 notes.append(body.strip())
@@ -138,4 +155,5 @@ def parse_reply(text: str) -> Reply:
         tuple(notes),
         board,
         bool(blocks) and board is None,
+        tuple(stickies[:5]),
     )

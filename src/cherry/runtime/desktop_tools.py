@@ -9,6 +9,8 @@ from cherry.core.tools import ToolDefinition
 from cherry.desktop.environment import DesktopEnvironment
 
 SOURCE = "desktop"
+WINDOWS_SOURCE = "windows"
+LOOK = "desktop_look_at_window"
 INPUT_TOOLS = {"desktop_click", "desktop_type_text", "desktop_press_keys"}
 WINDOW_CHANGED = (
     "Nothing was done: the active window changed since the last observation. "
@@ -65,6 +67,22 @@ def desktop_tool_definitions(permission: ScreenPermission) -> list[ToolDefinitio
             ToolRisk.READ,
         ),
     ]
+    # Looking at another window reveals more of the screen, so the user approves it.
+    tools.append(
+        ToolDefinition(
+            name=LOOK,
+            description="See another window without switching to it, to cross-reference it. "
+            "Use a handle from desktop_list_windows.",
+            input_schema={
+                "type": "object",
+                "properties": {"window_handle": {"type": "integer", "minimum": 1}},
+                "required": ["window_handle"],
+                "additionalProperties": False,
+            },
+            risk=ToolRisk.EXTERNAL,
+            source=WINDOWS_SOURCE,
+        )
+    )
     if permission is ScreenPermission.NEVER:
         return tools
     return tools + [
@@ -142,6 +160,8 @@ def describe_action(name: str, arguments: dict[str, Any], observation: Observati
         return f"press {'+'.join(map(str, arguments.get('keys', [])))}"
     if name == "desktop_activate_window":
         return "switch window"
+    if name == LOOK:
+        return "look at another window"
     return name
 
 

@@ -15,6 +15,7 @@ from cherry.desktop.capture import (
     hidden_from_own_capture,
 )
 from cherry.desktop.uia import read_elements
+from cherry.desktop.window_capture import grab_window
 from cherry.desktop.windows import ActiveWindow, get_active_window, list_visible_windows
 
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
@@ -110,6 +111,28 @@ class WindowsDesktop:
             image=image,
             image_size=image_size,
             elements=elements,
+        )
+
+    def look_at_window(self, window_handle: int) -> Observation:
+        window = next(
+            (item for item in self.list_windows() if item.handle == window_handle), None
+        )
+        if not window:
+            raise ValueError("That window handle is not in the current window list.")
+        bounds = window_bounds(window)
+        elements = read_elements(window_handle, bounds, limit=80)
+        image = image_size = None
+        if self.include_screenshot():
+            encoded = encode_for_model(grab_window(window_handle))
+            if encoded:
+                image, image_size = encoded
+        if not image and not elements:
+            raise RuntimeError(
+                "That window could not be read; it may be minimised. Ask the user to open it."
+            )
+        return Observation(
+            window_handle, window.executable_name, window.title, bounds, image, image_size,
+            elements,
         )
 
     def ensure_foreground(self, window_handle: int | None) -> bool:

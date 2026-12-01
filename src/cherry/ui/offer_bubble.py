@@ -5,13 +5,19 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from cherry.desktop.capture import exclude_from_capture
+from cherry.ui.movable import Mover, Positions
 
 
 class OfferBubble(QWidget):
     accepted = Signal()
     declined = Signal()
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        positions: Positions | None = None,
+        name: str = "offer",
+        yes_text: str = "Yes, help me",
+    ) -> None:
         super().__init__()
         self.setObjectName("offer")
         self.setWindowFlags(
@@ -31,7 +37,7 @@ class OfferBubble(QWidget):
         )
         self.message = QLabel()
         self.message.setWordWrap(True)
-        yes = QPushButton("Yes, help me")
+        yes = QPushButton(yes_text)
         yes.clicked.connect(self._accept)
         no = QPushButton("Not now")
         no.setObjectName("quiet")
@@ -43,6 +49,7 @@ class OfferBubble(QWidget):
         layout.addWidget(self.message)
         layout.addLayout(buttons)
         self.setFixedWidth(280)
+        self.mover = Mover(self, name, positions, (self.message,))
 
     def offer(self, message: str, beside: QRect) -> None:
         self.message.setText(message)
@@ -55,6 +62,7 @@ class OfferBubble(QWidget):
                 position.setX(beside.right() + 8)
             position.setY(max(area.top(), min(position.y(), area.bottom() - self.height())))
         self.move(position)
+        self.mover.restore()
         self.show()
         exclude_from_capture(int(self.winId()))
         self.raise_()

@@ -10,8 +10,11 @@ from cherry.integrations.registry import McpRegistry
 from cherry.providers.registry import ProviderRegistry
 from cherry.providers.voice_settings import VoiceSettings
 from cherry.runtime.memory import PersistentMemory
+from cherry.runtime.notes import Notebook
 from cherry.runtime.preferences import Preferences
+from cherry.runtime.skills import SkillBook
 from cherry.ui.main_window import CherryMainWindow
+from cherry.ui.movable import Positions
 from cherry.ui.pill import default_pill_path
 
 
@@ -49,7 +52,11 @@ def run() -> int:
         SharedFolders.persistent(),
         default_pill_path(),
         Preferences.persistent(),
+        Positions.persistent(),
+        Notebook.persistent(),
+        SkillBook.persistent(),
     )
+    application.aboutToQuit.connect(window.room.stop)
     window.pill.summon()
     hotkey = WindowsGlobalHotkey(application, window.summon_cursor_palette)
     hotkey_registered = hotkey.register()

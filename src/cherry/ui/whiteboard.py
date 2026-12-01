@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from cherry.core.board import Board, BoardKind, Node, layers, outline
 from cherry.desktop.capture import exclude_from_capture
+from cherry.ui.movable import Mover, Positions
 
 PAPER = QColor("#fff9f5")
 INK = QColor("#2a111d")
@@ -332,7 +333,7 @@ class Whiteboard(QWidget):
 
     next_requested = Signal()
 
-    def __init__(self) -> None:
+    def __init__(self, positions: Positions | None = None) -> None:
         super().__init__()
         self.setObjectName("whiteboard")
         self.setWindowFlags(
@@ -352,15 +353,20 @@ class Whiteboard(QWidget):
             " border-radius: 8px; padding: 7px 16px; font: 600 10pt 'Segoe UI'; }"
             "QPushButton:hover { background: #a82346; }"
         )
-        self._drag_from = None
+        self._full_height = 0
 
         self.title = QLabel()
         self.title.setObjectName("title")
         self.title.setWordWrap(True)
+        self.folded = False
+        self.fold_button = QPushButton("–")
+        self.fold_button.setToolTip("Fold the whiteboard out of the way")
+        self.fold_button.clicked.connect(lambda: self.set_folded(not self.folded))
         close_button = QPushButton("×")
         close_button.clicked.connect(self.hide)
         header = QHBoxLayout()
         header.addWidget(self.title, 1)
+        header.addWidget(self.fold_button)
         header.addWidget(close_button)
 
         self.canvas = BoardCanvas()
@@ -383,7 +389,7 @@ class Whiteboard(QWidget):
         self.next_button = QPushButton("Next  →")
         self.next_button.clicked.connect(self.next_requested)
         footer = QHBoxLayout()
-        hint = QLabel("Ctrl+Alt+Space to ask a question")
+        hint = self.hint = QLabel("Ctrl+Alt+Space to ask a question")
         hint.setStyleSheet("color: #7a5563; font: 9pt 'Segoe UI';")
         footer.addWidget(hint)
         footer.addStretch()
@@ -393,6 +399,20 @@ class Whiteboard(QWidget):
         layout.addLayout(header)
         layout.addWidget(self.scroll, 1)
         layout.addLayout(footer)
+        self.mover = Mover(self, "whiteboard", positions, (self.title,))
+
+    def set_folded(self, folded: bool) -> None:
+        """Shrink to the title bar, or open out again."""
+
+        if folded and not self.folded:
+            self._full_height = self.height()
+        self.folded = folded
+        for widget in (self.scroll, self.hint, self.next_button):
+            widget.setVisible(not folded)
+        self.fold_button.setText("□" if folded else "–")
+        self.layout().activate()  # forget the hidden widgets' minimum size first
+        height = self.layout().minimumSize().height() if folded else self._full_height
+        self.resize(self.width(), height or self.height())
 
     def present(self, board: Board, explanation: str, area, on_left: bool) -> None:
         """Dock to one side of `area`, the screen's usable logical rectangle."""
@@ -400,7 +420,9 @@ class Whiteboard(QWidget):
         width = max(420, min(580, int(area.width() * 0.4)))
         height = area.height() - 90
         x = area.left() + 12 if on_left else area.right() - width - 12
+        self.set_folded(False)
         self.setGeometry(x, area.top() + 12, width, height)
+        self.mover.restore()
         self.title.setText(board.title)
         self.canvas.show_board(board, width - 44)
         self.explanation.setText(explanation)
@@ -411,15 +433,3 @@ class Whiteboard(QWidget):
         self.show()
         exclude_from_capture(int(self.winId()))
         self.raise_()
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802
-        if event.button() == Qt.MouseButton.LeftButton:
-            self._drag_from = event.globalPosition().toPoint() - self.pos()
-
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        if self._drag_from is not None:
-            self.move(event.globalPosition().toPoint() - self._drag_from)
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
-        del event
-        self._drag_from = None

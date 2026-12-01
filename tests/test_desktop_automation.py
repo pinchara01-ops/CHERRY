@@ -17,7 +17,7 @@ def test_windows_input_structure_has_native_union_size() -> None:
 def test_never_permission_offers_no_screen_actions() -> None:
     names = {tool.name for tool in desktop_tool_definitions(ScreenPermission.NEVER)}
 
-    assert names == {"desktop_list_windows", "desktop_wait"}
+    assert names == {"desktop_list_windows", "desktop_wait", "desktop_look_at_window"}
 
 
 def test_screenshot_pixels_are_scaled_to_screen_coordinates() -> None:

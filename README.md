@@ -47,6 +47,17 @@ The one setting is **CHERRY may act on screen: Ask first / Never**.
   It draws flowcharts, mind maps, timelines, bar and line charts, and **Next** continues the
   lesson. It reads only what is visible, so scroll the document as you go
 - **Show CHERRY in recordings** for demos; the model's screenshot still leaves CHERRY out
+- **Move any box** out of the way by dragging it; the whiteboard, instruction panel, offers
+  and Stop button stay where you put them, progress captions follow the Stop button, and the
+  whiteboard folds to its title
+- **Sticky notes and reminders:** add one from the app or companion menu, or ask "remind me
+  in 25 minutes". Notes are movable, editable and survive restarts
+- **Across windows:** ask CHERRY to compare this page with another open window. After your
+  yes it looks at that window without switching to it
+- **Skills:** repeat the same screen task three times and CHERRY offers to save it. "run
+  <name>" then replays it without calling the model, asking for any text that changes
+- **Study room:** share CHERRY's whiteboard and highlights with people on your network
+  through a private link; they can tap the picture to point at a spot
 - The pointer glides to its target so viewers can follow it
 - Pointing aimed with UI Automation control bounds, falling back to screenshot pixels for
   applications that draw their own interface
@@ -128,7 +139,13 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
 
 ## Safety
 
-- Reading the screen and read-only tools are always allowed.
+- Reading the active window and read-only tools are always allowed. Looking at any other
+  window needs your yes each time.
+- A skill shows its steps before it runs, finds each control by name, stops if the app or
+  control is not there, and still asks before deleting, sending or paying.
+- A study room is off until you open it. It sends only answers that came with a drawing: the
+  whiteboard, the explanation and the highlighted window. Anyone on the network with the link
+  can watch; the connection is not encrypted. Close the room or quit CHERRY to end access.
 - Screen actions need your consent once per task, one action at a time. Consent lasts until
   the task is finished, the goal changes or you take over.
 - Actions that look like deleting, sending or paying are asked about **one at a time**, even
@@ -151,6 +168,10 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
 
 - Voice needs an ElevenLabs key (an OpenAI provider also works for speech input only).
   Replies are spoken after they are complete, not while they are being written.
+- A study room reaches only the same local network. Joining over the internet needs a
+  tunnel or relay, which CHERRY does not provide.
+- Only flows made entirely of clicks on named controls, keys and typing in one app can
+  become skills.
 - OAuth browser handshakes are not automatic. Remote MCP bearer tokens are supported.
 - Detection of risky clicks is best effort; see Safety.
 - Memory is a recent-history list, not a search over everything you have ever asked.

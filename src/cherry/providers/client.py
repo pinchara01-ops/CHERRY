@@ -159,6 +159,7 @@ class OpenAIModelSession(HttpModelSession):
         tools: Sequence[ToolDefinition],
         follow_up: str = "",
         screen_image: str | None = None,
+        references: Sequence[str] = (),
     ) -> ModelTurn:
         self.input_items.extend(
             {
@@ -171,6 +172,10 @@ class OpenAIModelSession(HttpModelSession):
         if follow_up or screen_image:
             self.input_items.append(
                 {"role": "user", "content": _openai_content(follow_up, screen_image)}
+            )
+        for image in references:
+            self.input_items.append(
+                {"role": "user", "content": _openai_content("Other window:", image)}
             )
         return await self._next(tools)
 
@@ -240,6 +245,7 @@ class AnthropicModelSession(HttpModelSession):
         tools: Sequence[ToolDefinition],
         follow_up: str = "",
         screen_image: str | None = None,
+        references: Sequence[str] = (),
     ) -> ModelTurn:
         content: list[dict[str, Any]] = [
             {
@@ -252,6 +258,8 @@ class AnthropicModelSession(HttpModelSession):
         ]
         # Tool results must come first; the fresh observation follows them.
         content.extend(_anthropic_content(follow_up, screen_image))
+        for image in references:
+            content.extend(_anthropic_content("Other window:", image))
         self.messages.append({"role": "user", "content": content})
         return await self._next(tools)
 
@@ -325,6 +333,7 @@ class OllamaModelSession(HttpModelSession):
         tools: Sequence[ToolDefinition],
         follow_up: str = "",
         screen_image: str | None = None,
+        references: Sequence[str] = (),
     ) -> ModelTurn:
         self.messages.extend(
             {
@@ -336,6 +345,8 @@ class OllamaModelSession(HttpModelSession):
         )
         if follow_up or screen_image:
             self.messages.append(_ollama_message(follow_up, screen_image))
+        for image in references:
+            self.messages.append(_ollama_message("Other window:", image))
         return await self._next(tools)
 
     async def _next(self, tools: Sequence[ToolDefinition]) -> ModelTurn:

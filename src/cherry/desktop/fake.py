@@ -47,6 +47,10 @@ class FakeDesktop:
     def list_windows(self) -> list[ActiveWindow]:
         return [ActiveWindow(100, "Test window", 1, "C:/test.exe")]
 
+    def look_at_window(self, window_handle: int) -> Observation:
+        self.actions.append(("look", window_handle))
+        return fake_observation(window_handle, "Other window", "other.exe")
+
     def activate_window(self, window_handle: int) -> None:
         self.actions.append(("activate", window_handle))
         self.foreground = window_handle

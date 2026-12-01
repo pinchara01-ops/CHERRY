@@ -67,7 +67,15 @@ class CursorCompanionOverlay(QWidget):
 
         self._fit(text, MAXIMUM_CAPTION, 620)
         self._animation.stop()
-        self.move(bottom_centre.x() - self.width() // 2, bottom_centre.y() - self.height())
+        left = bottom_centre.x() - self.width() // 2
+        top = bottom_centre.y() - self.height()
+        screen = QGuiApplication.screenAt(bottom_centre) or QGuiApplication.primaryScreen()
+        if screen:
+            bounds = screen.availableGeometry()
+            if top < bounds.top():
+                top = bottom_centre.y() + 64  # no room above, so go underneath
+            left = max(bounds.left(), min(left, bounds.right() - self.width()))
+        self.move(left, top)
         self.show()
         exclude_from_capture(int(self.winId()))
         self.raise_()
