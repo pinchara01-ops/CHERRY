@@ -58,6 +58,15 @@ The one setting is **CHERRY may act on screen: Ask first / Never**.
   <name>" then replays it without calling the model, asking for any text that changes
 - **Study room:** share CHERRY's whiteboard and highlights with people on your network
   through a private link; they can tap the picture to point at a spot
+- **Gravity shelf:** drag text, links, pictures and text files onto a shelf above the
+  taskbar, or snip part of the screen onto it. **Sweep into a report** combines the cards into
+  a short report and a whiteboard diagram
+- **Live portals:** box part of a window and it floats in its own small view, updating while
+  other windows cover it. Share it in a study room, or **Watch** a classmate's to float theirs
+- **Ghost hands:** allow it for ten minutes and classmates see their named pointer and
+  sketches on your screen over what you shared; ask CHERRY to explain what they marked
+- **Flow shield:** after 90 seconds of steady work the screen edges frost and CHERRY holds its
+  offers and classmate sketches until you pause
 - The pointer glides to its target so viewers can follow it
 - Pointing aimed with UI Automation control bounds, falling back to screenshot pixels for
   applications that draw their own interface
@@ -143,6 +152,12 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
   window needs your yes each time.
 - A skill shows its steps before it runs, finds each control by name, stops if the app or
   control is not there, and still asks before deleting, sending or paying.
+- Ghost hands is off until you allow it, ends by itself after ten minutes, and only draws:
+  nothing a guest sends is ever clicked or typed.
+- A portal shows one window only, and is shared only after your yes for that portal.
+- The flow shield reads how long input has been quiet, whether the pointer moved and the
+  front window. It never reads keys.
+- Shelf cards stay on this computer until you sweep them to your model provider.
 - A study room is off until you open it. It sends only answers that came with a drawing: the
   whiteboard, the explanation and the highlighted window. Anyone on the network with the link
   can watch; the connection is not encrypted. Close the room or quit CHERRY to end access.
@@ -170,6 +185,9 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
   Replies are spoken after they are complete, not while they are being written.
 - A study room reaches only the same local network. Joining over the internet needs a
   tunnel or relay, which CHERRY does not provide.
+- The flow shield holds only CHERRY's own interruptions (reminders wait at most ten
+  minutes). It does not mute Windows notifications; use Do Not Disturb for those.
+- A portal pauses while its window is minimised, and some protected video draws black.
 - Only flows made entirely of clicks on named controls, keys and typing in one app can
   become skills.
 - OAuth browser handshakes are not automatic. Remote MCP bearer tokens are supported.

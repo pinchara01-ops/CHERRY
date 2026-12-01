@@ -161,7 +161,7 @@ class StickyBoard(QObject):
         widget.hide()
         widget.deleteLater()
 
-    def check_reminders(self) -> None:
-        for note in self.notebook.take_due():
+    def check_reminders(self, late_by: float = 0) -> None:
+        for note in self.notebook.take_due(late_by):
             self.show_note(note).ring()
             self.rang.emit(note.text)

@@ -56,6 +56,7 @@ from cherry.runtime.notes import Notebook
 from cherry.runtime.pipeline import ConsentRequest, TurnResult, TurnStatus
 from cherry.runtime.point_watch import PointState, PointWatcher
 from cherry.runtime.preferences import Look, Personality, Preferences
+from cherry.runtime.shelf import ShelfStore
 from cherry.runtime.skills import Skill, SkillBook, SkillStopped, replay
 from cherry.sharing.render import board_picture, screen_picture
 from cherry.sharing.room import StudyRoom
@@ -64,6 +65,7 @@ from cherry.ui.add_server_dialog import AddServerDialog
 from cherry.ui.character_tab import CharacterTab
 from cherry.ui.companion import Companion
 from cherry.ui.cursor_palette import CursorPalette
+from cherry.ui.extras import Extras
 from cherry.ui.files_tab import FilesTab
 from cherry.ui.instruction_panel import InstructionPanel
 from cherry.ui.memory_dialog import MemoryDialog
@@ -126,6 +128,7 @@ class CherryMainWindow(QMainWindow):
         positions: Positions | None = None,
         notebook: Notebook | None = None,
         skill_book: SkillBook | None = None,
+        shelf: ShelfStore | None = None,
     ) -> None:
         super().__init__()
         self.positions = positions or Positions()
@@ -171,6 +174,21 @@ class CherryMainWindow(QMainWindow):
         self.room_card.close_requested.connect(self.close_study_room)
         self.remote_marks = AnnotationOverlay()
         self._shared_area: Rect | None = None
+        self.focused = False
+        # Pictures waiting to go with the next request.
+        self.attached_images: tuple[str, ...] = ()
+        self.extras = Extras(
+            self.room,
+            shelf or ShelfStore(),
+            self.positions,
+            notice=self._notice,
+            ask=self._ask_with,
+            screen_area=lambda: self._shared_area,
+            focus_changed=self._focus_changed,
+            parent=self,
+        )
+        self.room_card.ghosts_toggled.connect(self.extras.set_ghosts)
+        self.room_card.explain_requested.connect(self.extras.explain_mark)
         self.point_watcher: PointWatcher | None = None
         self._include_screenshot = True
         self.desktop = WindowsDesktop(include_screenshot=lambda: self._include_screenshot)
@@ -248,9 +266,11 @@ class CherryMainWindow(QMainWindow):
         self.stuck_timer.timeout.connect(self._poll_stuck)
         self.stuck_timer.start(2000)
         self.reminder_timer = QTimer(self)
-        self.reminder_timer.timeout.connect(self.notes.check_reminders)
+        self.reminder_timer.timeout.connect(self._check_reminders)
         self.reminder_timer.start(5000)
         self.notes.show_all()
+        self.extras.pointer_position = lambda: self.desktop.automation.cursor_position()
+        self.extras.set_shield(self.preferences.flow_shield)
         self._refresh_active_window()
         self._refresh_provider_table()
         self._refresh_server_table()
@@ -365,6 +385,25 @@ class CherryMainWindow(QMainWindow):
             extra_row.addWidget(widget)
         extra_row.addStretch()
 
+        more_row = QHBoxLayout()
+        for text, action in (
+            ("Gravity shelf", lambda: self.extras.toggle_shelf()),
+            ("New live portal", lambda: self.extras.new_portal()),
+            ("Watch a classmate's portal", lambda: self.extras.watch_room()),
+        ):
+            button = QPushButton(text)
+            button.clicked.connect(action)
+            more_row.addWidget(button)
+        self.shield_input = QCheckBox("Flow shield")
+        self.shield_input.setToolTip(
+            "After 90 seconds of steady work, frost the screen edges and hold CHERRY's "
+            "reminders, offers and classmate sketches until you pause."
+        )
+        self.shield_input.setChecked(self.preferences.flow_shield)
+        self.shield_input.toggled.connect(self._shield_toggled)
+        more_row.addWidget(self.shield_input)
+        more_row.addStretch()
+
         self.status_label = QLabel("Ready. Choose a model and ask.")
         self.status_label.setWordWrap(True)
         self.status_label.setStyleSheet("padding: 12px; color: #ffd0da;")
@@ -381,6 +420,7 @@ class CherryMainWindow(QMainWindow):
         layout.addWidget(self.prompt_input)
         layout.addLayout(action_row)
         layout.addLayout(extra_row)
+        layout.addLayout(more_row)
         layout.addWidget(self.status_label)
         layout.addWidget(self.response_view, 1)
         return page
@@ -554,6 +594,7 @@ class CherryMainWindow(QMainWindow):
         self.stop_button.summon()
         self.pill.set_state(PillState.THINKING)
         attached, self.attached = tuple(self.attached), []
+        images, self.attached_images = self.attached_images, ()
         self.run_button.setEnabled(False)
         self.response_view.clear()
         self.status_label.setText("Looking at the screen...")
@@ -561,7 +602,7 @@ class CherryMainWindow(QMainWindow):
         self.hide()
         thread = threading.Thread(
             target=self._agent_worker,
-            args=(prompt, permission, self._stop_requested, attached),
+            args=(prompt, permission, self._stop_requested, attached, images),
             daemon=True,
             name="cherry-turn",
         )
@@ -672,6 +713,14 @@ class CherryMainWindow(QMainWindow):
         offers.setChecked(self.preferences.offer_help)
         offers.toggled.connect(self.character_tab.offer_input.setChecked)
         menu.addSeparator()
+        menu.addAction("Gravity shelf", self.extras.toggle_shelf)
+        menu.addAction("New live portal", self.extras.new_portal)
+        menu.addAction("Watch a classmate's portal", self.extras.watch_room)
+        shield = menu.addAction("Flow shield")
+        shield.setCheckable(True)
+        shield.setChecked(self.shield_input.isChecked())
+        shield.toggled.connect(self.shield_input.setChecked)
+        menu.addSeparator()
         menu.addAction("New sticky note", self.new_note)
         menu.addAction("Show sticky notes", self.notes.show_all)
         menu.addAction("Hide sticky notes", self.notes.hide_all)
@@ -721,6 +770,7 @@ class CherryMainWindow(QMainWindow):
     def _poll_stuck(self) -> None:
         if (
             not self.preferences.offer_help
+            or self.focused
             or self.agent_running
             or not self.pill.isVisible()
             or self.instructions.isVisible()
@@ -928,9 +978,13 @@ class CherryMainWindow(QMainWindow):
         permission: ScreenPermission,
         stop: threading.Event,
         attached: tuple[Attachment, ...],
+        images: tuple[str, ...] = (),
     ) -> None:
         try:
-            result = asyncio.run(self.runtime.run(prompt, permission, stop, attached))
+            extra = (images,) if images else ()
+            result = asyncio.run(
+                self.runtime.run(prompt, permission, stop, attached, *extra)
+            )
         except Exception as error:
             self.agent_signals.failed.emit(str(error) or type(error).__name__)
             return
@@ -1258,6 +1312,13 @@ class CherryMainWindow(QMainWindow):
         if not draft:
             return
         self._skill_draft = draft
+        if not self.focused:
+            self._offer_skill()
+
+    def _offer_skill(self) -> None:
+        draft = self._skill_draft
+        if not draft:
+            return
         steps = ", then ".join(step.describe() for step in draft.steps)
         self.skill_offer.offer(
             f"You have done this a few times: {steps[:220]}. Save it as a skill? "
@@ -1416,6 +1477,8 @@ class CherryMainWindow(QMainWindow):
         self.room_card.hide()
         self.remote_marks.clear()
         self._shared_area = None
+        self.extras.room_closed()
+        self.room_card.ghost_button.setChecked(False)
         self.room_button.setText("Open study room")
         self.status_label.setText("Study room closed.")
 
@@ -1441,7 +1504,7 @@ class CherryMainWindow(QMainWindow):
 
     def _classmate_pointed(self, x: float, y: float) -> None:
         area = self._shared_area
-        if not area:
+        if not area or self.focused:
             return
         px = area.left + round(x * area.width)
         py = area.top + round(y * area.height)
@@ -1452,6 +1515,41 @@ class CherryMainWindow(QMainWindow):
             5000,
             lambda: self.remote_marks.clear() if shown is self._remote_ping else None,
         )
+
+    # --- shelf, portals and flow ---
+
+    def _ask_with(
+        self,
+        prompt: str,
+        attached: Attachment | None = None,
+        images: tuple[str, ...] = (),
+    ) -> None:
+        if self.agent_running:
+            self._notice("Still working on the last request. Stop it or wait.")
+            return
+        if attached:
+            self.attached = [attached]
+        self.attached_images = tuple(images)
+        self.prompt_input.setPlainText(prompt)
+        self.start_turn(prompt, from_window=self.isVisible())
+
+    def _shield_toggled(self, on: bool) -> None:
+        self.preferences.flow_shield = on
+        self.preferences.save()
+        self.extras.set_shield(on)
+
+    def _focus_changed(self, focused: bool) -> None:
+        self.focused = focused
+        if focused:
+            self.offer.hide()
+            self.skill_offer.hide()
+        else:
+            self._check_reminders()
+            self._offer_skill()
+
+    def _check_reminders(self) -> None:
+        # A reminder waits for a pause, but never more than ten minutes.
+        self.notes.check_reminders(600 if self.focused else 0)
 
     # --- captions ---
 

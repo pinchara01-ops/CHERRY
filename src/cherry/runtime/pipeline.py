@@ -173,11 +173,15 @@ class TurnPipeline:
         self.style = style
 
     async def run(
-        self, request: str, attached: Sequence[attachments.Attachment] = ()
+        self,
+        request: str,
+        attached: Sequence[attachments.Attachment] = (),
+        images: Sequence[str] = (),
     ) -> TurnResult:
         """Run one turn. Setting `stop_requested` from any thread ends it promptly."""
 
         self._attached = tuple(attached)
+        self._images = tuple(images)
         turn = asyncio.create_task(self._turn(request))
         while not turn.done():
             await asyncio.wait({turn}, timeout=STOP_POLL_SECONDS)
@@ -224,6 +228,7 @@ class TurnPipeline:
                 tools,
                 observation.image,
                 self.memory.history(),
+                **({"references": self._images} if self._images else {}),
             )
             while turn.tool_calls:
                 if steps >= self.maximum_steps:

@@ -12,6 +12,7 @@ from cherry.providers.voice_settings import VoiceSettings
 from cherry.runtime.memory import PersistentMemory
 from cherry.runtime.notes import Notebook
 from cherry.runtime.preferences import Preferences
+from cherry.runtime.shelf import ShelfStore
 from cherry.runtime.skills import SkillBook
 from cherry.ui.main_window import CherryMainWindow
 from cherry.ui.movable import Positions
@@ -55,6 +56,7 @@ def run() -> int:
         Positions.persistent(),
         Notebook.persistent(),
         SkillBook.persistent(),
+        ShelfStore.persistent(),
     )
     application.aboutToQuit.connect(window.room.stop)
     window.pill.summon()

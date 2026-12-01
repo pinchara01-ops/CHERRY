@@ -143,6 +143,7 @@ class OpenAIModelSession(HttpModelSession):
         tools: Sequence[ToolDefinition],
         screen_image: str | None = None,
         history: History = (),
+        references: Sequence[str] = (),
     ) -> ModelTurn:
         if not self.api_key:
             raise ValueError("OpenAI API key is missing")
@@ -151,6 +152,10 @@ class OpenAIModelSession(HttpModelSession):
             *_history_messages(history),
             {"role": "user", "content": _openai_content(user_prompt, screen_image)},
         ]
+        self.input_items.extend(
+            {"role": "user", "content": _openai_content("Attached picture:", image)}
+            for image in references
+        )
         return await self._next(tools)
 
     async def continue_with_results(
@@ -229,6 +234,7 @@ class AnthropicModelSession(HttpModelSession):
         tools: Sequence[ToolDefinition],
         screen_image: str | None = None,
         history: History = (),
+        references: Sequence[str] = (),
     ) -> ModelTurn:
         if not self.api_key:
             raise ValueError("Anthropic API key is missing")
@@ -237,6 +243,10 @@ class AnthropicModelSession(HttpModelSession):
             *_history_messages(history),
             {"role": "user", "content": _anthropic_content(user_prompt, screen_image)},
         ]
+        for image in references:
+            self.messages[-1]["content"].extend(
+                _anthropic_content("Attached picture:", image)
+            )
         return await self._next(tools)
 
     async def continue_with_results(
@@ -318,6 +328,7 @@ class OllamaModelSession(HttpModelSession):
         tools: Sequence[ToolDefinition],
         screen_image: str | None = None,
         history: History = (),
+        references: Sequence[str] = (),
     ) -> ModelTurn:
         self.system_prompt = system_prompt
         self.messages = [
@@ -325,6 +336,9 @@ class OllamaModelSession(HttpModelSession):
             *_history_messages(history),
             _ollama_message(user_prompt, screen_image),
         ]
+        self.messages.extend(
+            _ollama_message("Attached picture:", image) for image in references
+        )
         return await self._next(tools)
 
     async def continue_with_results(

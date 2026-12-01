@@ -89,10 +89,10 @@ class Notebook:
         self.notes = [item for item in self.notes if item.id != note.id]
         self.save()
 
-    def take_due(self) -> list[Note]:
-        """Reminders that have arrived; each is returned once."""
+    def take_due(self, late_by: float = 0) -> list[Note]:
+        """Reminders that have arrived (at least `late_by` seconds ago), each once."""
 
-        now = self.clock()
+        now = self.clock() - timedelta(seconds=late_by)
         due = [note for note in self.notes if (when := note.due_time()) and when <= now]
         for note in due:
             note.due = None

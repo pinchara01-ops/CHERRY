@@ -1,68 +1,73 @@
-"""A study room: classmates on the same network watch the whiteboard and highlights.
+"""A study room: classmates on the same network watch what CHERRY shares.
 
-Read-only apart from "point here" taps. Nothing is shared until the host opens a
-room, only what CHERRY itself drew is sent, and closing the room ends access.
+Guests can watch and tap to point. While the host allows ghost hands they can also
+show a pointer and sketch over the shared picture. Nothing they send is ever
+clicked or typed. Nothing is shared until the host opens a room, and closing the
+room ends access.
 """
 
 import json
+import re
 import secrets
 import socket
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PING_INTERVAL = 0.5
-MAXIMUM_BODY = 200
+from cherry.sharing.page import PAGE
 
-PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer"><title>CHERRY study room</title>
-<style>
-body{margin:0;background:#1b0b13;color:#fff4ec;font:15px "Segoe UI",sans-serif}
-header{padding:12px 18px;display:flex;justify-content:space-between;gap:10px}
-main{display:grid;gap:14px;padding:0 18px 24px;align-items:start;
-grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr))}
-img{max-width:100%;border-radius:10px;border:2px solid #4d2133;display:block}
-#screen{cursor:crosshair}#caption{white-space:pre-wrap;grid-column:1/-1}
-.empty{color:#d3a9b6}</style></head><body>
-<header><strong>CHERRY study room</strong><span id="status">Connecting...</span></header>
-<main><div><img id="screen" alt="The host's highlighted screen" hidden>
-<p class="empty" id="no-screen">No highlights shared yet.</p></div>
-<div><img id="board" alt="The host's whiteboard" hidden>
-<p class="empty" id="no-board">No whiteboard yet.</p></div>
-<p id="caption"></p></main>
-<script>
-const base = location.pathname.replace(/\\/$/, "");
-let version = -1;
-async function poll(){
-  try{
-    const response = await fetch(base + "/state?after=" + version, {cache:"no-store"});
-    if(!response.ok) throw new Error();
-    const state = await response.json();
-    document.getElementById("status").textContent = "Live";
-    if(state.version !== version){
-      version = state.version;
-      for(const name of ["screen","board"]){
-        const image = document.getElementById(name);
-        image.hidden = !state[name];
-        document.getElementById("no-" + name).hidden = !!state[name];
-        if(state[name]) image.src = "data:image/png;base64," + state[name];
-      }
-      document.getElementById("caption").textContent = state.caption || "";
-    }
-  }catch(error){ document.getElementById("status").textContent = "Room closed or unreachable"; }
-  setTimeout(poll, 1200);
-}
-document.getElementById("screen").addEventListener("click", (event) => {
-  const box = event.target.getBoundingClientRect();
-  fetch(base + "/point", {method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({x:(event.clientX-box.left)/box.width,
-                          y:(event.clientY-box.top)/box.height})});
-});
-poll();
-</script></body></html>"""
+PING_INTERVAL = 0.5
+POINTER_INTERVAL = 0.05
+STROKE_INTERVAL = 0.4
+GUEST_MEMORY_SECONDS = 30
+MAXIMUM_GUESTS = 6
+MAXIMUM_STROKE_POINTS = 200
+BODY_LIMITS = {"point": 200, "pointer": 300, "stroke": 8000}
+TARGETS = ("screen", "portal")
+
+_GUEST_ID = re.compile(r"^[a-z0-9]{4,16}$")
+
+
+@dataclass(frozen=True, slots=True)
+class GhostInput:
+    guest: str
+    name: str
+    target: str
+    """Which shared picture: "screen" or "portal"."""
+    points: tuple[tuple[float, float], ...]
+    """Fractions of that picture."""
+
+
+def clean_name(name: object) -> str:
+    """Guests name themselves, so only plain letters, digits and spaces survive."""
+
+    kept = "".join(c for c in str(name) if c.isalnum() or c in " -_")
+    return " ".join(kept.split())[:20] or "Classmate"
+
+
+def _fraction(value: object) -> float:
+    number = float(value)  # type: ignore[arg-type]
+    if not 0 <= number <= 1:
+        raise ValueError("outside the picture")
+    return number
+
+
+def parse_ghost(route: str, data: dict) -> GhostInput:
+    guest = str(data["id"])
+    target = data["on"]
+    if not _GUEST_ID.match(guest) or target not in TARGETS:
+        raise ValueError("unknown guest or picture")
+    if route == "pointer":
+        points = ((_fraction(data["x"]), _fraction(data["y"])),)
+    else:
+        raw = data["points"]
+        if not isinstance(raw, list) or not 2 <= len(raw) <= MAXIMUM_STROKE_POINTS:
+            raise ValueError("a sketch needs 2 to 200 points")
+        points = tuple((_fraction(x), _fraction(y)) for x, y in raw)
+    return GhostInput(guest, clean_name(data.get("name", "")), target, points)
 
 
 def local_address() -> str:
@@ -78,19 +83,39 @@ def local_address() -> str:
         probe.close()
 
 
+def _empty_state() -> dict:
+    return {"version": 0, "screen": None, "board": None, "caption": ""}
+
+
 class StudyRoom:
     def __init__(self, on_point: Callable[[float, float], None] = lambda _x, _y: None) -> None:
         self.on_point = on_point
+        self.on_pointer: Callable[[GhostInput], None] = lambda _input: None
+        self.on_stroke: Callable[[GhostInput], None] = lambda _input: None
         self._lock = threading.Lock()
-        self._state: dict = {"version": 0, "screen": None, "board": None, "caption": ""}
+        self._state = _empty_state()
+        self._portal: dict = {"version": 0, "image": None}
         self._server: ThreadingHTTPServer | None = None
         self._token = ""
         self._last_ping = 0.0
+        self._ghosts_until = 0.0
+        self._guests: dict[str, dict[str, float]] = {}
         self.link = ""
 
     @property
     def open(self) -> bool:
         return self._server is not None
+
+    @property
+    def ghosts_allowed(self) -> bool:
+        return self.open and time.monotonic() < self._ghosts_until
+
+    def allow_ghosts(self, seconds: float) -> None:
+        """Let guests show pointers and sketches for a while; 0 stops them."""
+
+        with self._lock:
+            self._ghosts_until = time.monotonic() + seconds if seconds > 0 else 0.0
+            self._guests.clear()
 
     def start(self, host: str = "0.0.0.0", address: str | None = None) -> str:
         if self._server:
@@ -111,7 +136,10 @@ class StudyRoom:
             server.server_close()
         self.link = ""
         with self._lock:
-            self._state = {"version": 0, "screen": None, "board": None, "caption": ""}
+            self._state = _empty_state()
+            self._portal = {"version": 0, "image": None}
+            self._ghosts_until = 0.0
+            self._guests.clear()
 
     def publish(self, **changes: str | None) -> None:
         """Update `screen`, `board` (base64 PNG) or `caption`. Ignored while closed."""
@@ -124,9 +152,71 @@ class StudyRoom:
             )
             self._state["version"] += 1
 
+    def publish_portal(self, image: str | None) -> None:
+        """The live portal's newest picture (base64 JPEG), or None to take it down."""
+
+        if not self._server:
+            return
+        with self._lock:
+            if image != self._portal["image"]:
+                self._portal = {"version": self._portal["version"] + 1, "image": image}
+
     def _snapshot(self) -> bytes:
         with self._lock:
-            return json.dumps(self._state).encode("utf-8")
+            state = {
+                **self._state,
+                "portal_version": self._portal["version"],
+                "portal": self._portal["image"] is not None,
+                "ghosts": time.monotonic() < self._ghosts_until,
+            }
+        return json.dumps(state).encode("utf-8")
+
+    def _portal_snapshot(self, after: str) -> bytes:
+        with self._lock:
+            if after == str(self._portal["version"]):
+                return json.dumps({"version": self._portal["version"]}).encode()
+            return json.dumps(self._portal).encode()
+
+    def _admit(self, guest: str, route: str, interval: float) -> bool:
+        """Limit how many guests there are and how fast each may send."""
+
+        now = time.monotonic()
+        with self._lock:
+            self._guests = {
+                key: seen
+                for key, seen in self._guests.items()
+                if now - max(seen.values()) < GUEST_MEMORY_SECONDS
+            }
+            if guest not in self._guests and len(self._guests) >= MAXIMUM_GUESTS:
+                return False
+            seen = self._guests.setdefault(guest, {})
+            if now - seen.get(route, -interval) < interval:
+                return False
+            seen[route] = now
+        return True
+
+    def _receive(self, route: str, body: bytes) -> HTTPStatus:
+        try:
+            data = json.loads(body)
+            if route == "point":
+                x, y = _fraction(data["x"]), _fraction(data["y"])
+            else:
+                if not self.ghosts_allowed:
+                    return HTTPStatus.FORBIDDEN
+                ghost = parse_ghost(route, data)
+        except (ValueError, KeyError, TypeError):
+            return HTTPStatus.BAD_REQUEST
+        if route == "point":
+            now = time.monotonic()
+            if now - self._last_ping >= PING_INTERVAL:
+                self._last_ping = now
+                self.on_point(x, y)
+        elif route == "pointer":
+            if self._admit(ghost.guest, route, POINTER_INTERVAL):
+                self.on_pointer(ghost)
+        elif self._admit(ghost.guest, route, STROKE_INTERVAL):
+            self.on_stroke(ghost)
+        return HTTPStatus.NO_CONTENT
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
         room = self
@@ -165,6 +255,9 @@ class StudyRoom:
                     self._send(HTTPStatus.OK, PAGE.encode(), "text/html; charset=utf-8")
                 elif route == "state":
                     self._send(HTTPStatus.OK, room._snapshot(), "application/json")
+                elif route == "portal":
+                    after = self.path.partition("?after=")[2]
+                    self._send(HTTPStatus.OK, room._portal_snapshot(after), "application/json")
                 else:
                     self._send(HTTPStatus.NOT_FOUND)
 
@@ -173,19 +266,10 @@ class StudyRoom:
                     length = int(self.headers.get("Content-Length", "0"))
                 except ValueError:
                     length = -1
-                if self._route() != "point" or not 0 < length <= MAXIMUM_BODY:
+                route = self._route()
+                if route not in BODY_LIMITS or not 0 < length <= BODY_LIMITS[route]:
                     self._send(HTTPStatus.NOT_FOUND)
                     return
-                try:
-                    data = json.loads(self.rfile.read(length))
-                    x, y = float(data["x"]), float(data["y"])
-                except (ValueError, KeyError, TypeError):
-                    self._send(HTTPStatus.BAD_REQUEST)
-                    return
-                now = time.monotonic()
-                if 0 <= x <= 1 and 0 <= y <= 1 and now - room._last_ping >= PING_INTERVAL:
-                    room._last_ping = now
-                    room.on_point(x, y)
-                self._send(HTTPStatus.NO_CONTENT)
+                self._send(room._receive(route, self.rfile.read(length)))
 
         return Handler

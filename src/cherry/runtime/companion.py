@@ -86,6 +86,7 @@ class CompanionRuntime:
         permission: ScreenPermission,
         stop_requested: threading.Event | None = None,
         attached: Sequence[Attachment] = (),
+        images: Sequence[str] = (),
     ) -> TurnResult:
         problem = self.configuration_problem()
         if problem:
@@ -113,4 +114,4 @@ class CompanionRuntime:
             stop_requested=stop_requested,
             style=self.preferences.style,
         )
-        return await pipeline.run(request, attached)
+        return await pipeline.run(request, attached, images)

@@ -36,6 +36,7 @@ class Preferences:
     offer_help: bool = False
     look: Look = Look.CHARACTER
     character_folder: str = ""
+    flow_shield: bool = False
     path: Path | None = None
 
     @classmethod
@@ -49,6 +50,7 @@ class Preferences:
             preferences.offer_help = bool(data.get("offer_help", True))
             preferences.look = Look(data.get("look", Look.CHARACTER))
             preferences.character_folder = str(data.get("character_folder", ""))
+            preferences.flow_shield = bool(data.get("flow_shield", False))
         except (OSError, ValueError, AttributeError):
             pass  # Unreadable preferences fall back to the defaults.
         return preferences
