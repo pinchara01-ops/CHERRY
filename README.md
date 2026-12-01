@@ -686,7 +686,7 @@ A Windows-first cursor-side MCP companion
 
 | Area | Used here |
 |---|---|
-| Languages | Python (18,971 lines), HTML (294 lines) |
+| Languages | Python (19,104 lines), HTML (294 lines) |
 | Desktop | Qt (PySide6) |
 | Integration | Model Context Protocol |
 | Security | system keyring |
@@ -704,6 +704,6 @@ Environment variables read by the code:
 
 ## Testing
 
-30 test files, run with pytest.
+31 test files, run with pytest.
 
 <!-- whackiest:end -->
