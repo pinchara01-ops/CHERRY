@@ -22,5 +22,13 @@ def test_the_tool_catalogue_matches_the_code() -> None:
 def test_every_documented_page_link_exists() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
 
-    for page in ("docs/architecture.md", "docs/mcp-tools.md"):
+    for page in ("docs/mcp-tools.md", "docs/whackiest.md"):
         assert page in readme and (ROOT / page).is_file()
+
+
+def test_the_readme_holds_both_levels_of_design() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    for heading in ("## Architecture", "### High-level design", "### Low-level design"):
+        assert f"\n{heading}\n" in readme
+    assert readme.count("```mermaid") >= 8

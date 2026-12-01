@@ -100,7 +100,7 @@ def render() -> str:
     lines += [
         "",
         "Actions that look like deleting, sending or paying are approved **one at a time**,",
-        "even after a task was allowed. See [architecture](architecture.md#consent-and-risk).",
+        "even after a task was allowed. See [architecture](../README.md#consent-and-risk).",
         "",
     ]
     for group, purpose, tools in groups:

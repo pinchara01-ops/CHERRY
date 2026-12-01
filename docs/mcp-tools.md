@@ -28,7 +28,7 @@ Context Protocol tool: `name`, `description`, `inputSchema` and `annotations`.
 | [`files_show`](#files_show) | Files | `write` | No |
 
 Actions that look like deleting, sending or paying are approved **one at a time**,
-even after a task was allowed. See [architecture](architecture.md#consent-and-risk).
+even after a task was allowed. See [architecture](../README.md#consent-and-risk).
 
 ## Screen tools
 
