@@ -196,6 +196,7 @@ class TurnPipeline:
         """Run one turn. Setting `stop_requested` from any thread ends it promptly."""
 
         self._attached = tuple(attached)
+        self._pointer_warned = False
         self._images = tuple(images)
         turn = asyncio.create_task(self._turn(request))
         while not turn.done():
@@ -621,9 +622,22 @@ class TurnPipeline:
                 include_pointer=number > 0
             ):
                 return
-            self.desktop.move_pointer(*spot)
+            if not self._move(*spot):
+                return
             self.desktop.arm_takeover()
             self.desktop.settle(0.45)
+
+    def _move(self, x: int, y: int) -> bool:
+        """Move the real pointer. If Windows refuses, the marks on screen still show it."""
+
+        try:
+            self.desktop.move_pointer(x, y)
+        except (OSError, RuntimeError):
+            if not self._pointer_warned:
+                self._pointer_warned = True
+                self.progress("Windows would not let CHERRY move the pointer; look for the mark.")
+            return False
+        return True
 
     def _place_pointer(
         self, requested: PointRequest | None, observation: Observation
@@ -639,7 +653,7 @@ class TurnPipeline:
             return None
         # Never drag the pointer over a different app the user has switched to.
         if self.desktop.ensure_foreground(observation.window_handle):
-            self.desktop.move_pointer(x, y)
+            self._move(x, y)
         return ScreenPoint(x, y, requested.label or "Here", observation.window_handle)
 
     def _stop(

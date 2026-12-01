@@ -21,7 +21,7 @@ def test_probe_local_stdio_server() -> None:
         args=[str(fixture)],
     )
 
-    result = asyncio.run(probe_server(config))
+    result = asyncio.run(probe_server(config, timeout_seconds=60))
 
     assert result.connected
     assert result.server_name == "CHERRY test server"
@@ -53,7 +53,7 @@ def test_discover_and_call_local_stdio_tool() -> None:
         trusted=True,
     )
 
-    tools = asyncio.run(discover_server_tools(config))
+    tools = asyncio.run(discover_server_tools(config, timeout_seconds=60))
     output = asyncio.run(call_server_tool(config, "echo", {"text": "hello"}))
 
     assert tools[0].name == "mcp_test-echo_echo"

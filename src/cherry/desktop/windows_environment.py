@@ -66,6 +66,35 @@ def process_at(x: int, y: int) -> int:
     return process_id.value
 
 
+class QuietApps:
+    """Remembers applications that report no controls, so they are not asked again.
+
+    Reading the accessibility tree of an app that draws its own interface (DaVinci
+    Resolve, games) can take seconds and finds nothing; the screenshot is enough.
+    """
+
+    EMPTY_TIMES = 2
+    FORGET_AFTER = 600.0
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self.clock = clock
+        self._empty: dict[str, tuple[int, float]] = {}
+
+    def skip(self, application: str) -> bool:
+        count, last = self._empty.get(application.casefold(), (0, 0.0))
+        if count >= self.EMPTY_TIMES and self.clock() - last < self.FORGET_AFTER:
+            return True
+        return False
+
+    def record(self, application: str, found: int) -> None:
+        key = application.casefold()
+        if found:
+            self._empty.pop(key, None)
+            return
+        count, _last = self._empty.get(key, (0, 0.0))
+        self._empty[key] = (count + 1, self.clock())
+
+
 class WindowsDesktop:
     def __init__(
         self,
@@ -79,6 +108,7 @@ class WindowsDesktop:
         self.settle_seconds = settle_seconds
         self.takeover_distance = takeover_distance
         self.last_external: ActiveWindow | None = None
+        self.quiet = QuietApps()
         self._armed_position: tuple[int, int] | None = None
 
     def track_foreground(self) -> ActiveWindow | None:
@@ -95,7 +125,11 @@ class WindowsDesktop:
             return Observation(None, "Unknown", "", Rect(0, 0, 0, 0))
         bounds = window_bounds(target)
         # Read controls first: the screenshot should be the newest thing the model sees.
-        elements = read_elements(target.handle, bounds)
+        if self.quiet.skip(target.executable_name):
+            elements = ()
+        else:
+            elements = read_elements(target.handle, bounds)
+            self.quiet.record(target.executable_name, len(elements))
         image = image_size = None
         if self.include_screenshot():
             with hidden_from_own_capture():
@@ -126,9 +160,19 @@ class WindowsDesktop:
             encoded = encode_for_model(grab_window(window_handle))
             if encoded:
                 image, image_size = encoded
+        if not image:
+            active = get_active_window()
+            if active and active.handle == window_handle:
+                with hidden_from_own_capture():
+                    grabbed = grab_screen_region(bounds)
+                encoded = encode_for_model(grabbed)
+                if encoded:
+                    image, image_size = encoded
         if not image and not elements:
             raise RuntimeError(
-                "That window could not be read; it may be minimised. Ask the user to open it."
+                "CHERRY could not see that window. Windows that draw with the graphics card, "
+                "such as DaVinci Resolve, cannot be read from behind other windows, and a "
+                "minimised window cannot be read at all. Ask the user to bring it to the front."
             )
         return Observation(
             window_handle, window.executable_name, window.title, bounds, image, image_size,
