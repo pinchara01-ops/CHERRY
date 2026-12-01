@@ -283,3 +283,50 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
 - OAuth browser handshakes are not automatic. Remote MCP bearer tokens are supported.
 - Detection of risky clicks is best effort; see Safety.
 - Memory is a recent-history list, not a search over everything you have ever asked.
+
+<!-- whackiest:start -->
+<!-- Generated for a desktop application (mentions windows app; uses Qt (PySide6)). Edit outside these markers; this block is rewritten automatically. -->
+
+## Overview
+
+A Windows-first cursor-side MCP companion
+
+**Category:** Desktop application
+
+## Usage
+
+| Command | What it does |
+|---|---|
+| `cherry` | runs cherry.__main__:main |
+
+## Integrations
+
+- Model Context Protocol
+- GitHub Actions: Test and deploy
+- GitHub Actions: Personalised README
+
+## Tech stack
+
+| Area | Used here |
+|---|---|
+| Languages | Python (18,884 lines), HTML (294 lines) |
+| Desktop | Qt (PySide6) |
+| Integration | Model Context Protocol |
+| Security | system keyring |
+| Test | pytest |
+| Tool | Ruff |
+
+## Configuration
+
+Environment variables read by the code:
+
+- `ANTHROPIC_API_KEY`
+- `OPENAI_API_KEY`
+- `WHACK_AI`
+- `WHACK_MODEL`
+
+## Testing
+
+29 test files, run with pytest.
+
+<!-- whackiest:end -->
