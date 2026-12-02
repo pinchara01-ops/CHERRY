@@ -1,6 +1,7 @@
 """A diagram or chart the model asks CHERRY to draw on its whiteboard."""
 
 import json
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from math import isfinite
@@ -8,6 +9,10 @@ from math import isfinite
 MAXIMUM_NODES = 14
 MAXIMUM_EDGES = 24
 MAXIMUM_POINTS = 12
+MAXIMUM_SOLIDS = 24
+SOLID_SHAPES = ("box", "sphere", "cylinder", "cone", "torus", "plane")
+COLOURS = ("#dc3f68", "#3987e5", "#0ca30c", "#fab219", "#9b59d0", "#e8743b")
+WORLD_LIMIT = 20.0
 
 
 class BoardKind(StrEnum):
@@ -16,6 +21,8 @@ class BoardKind(StrEnum):
     TIMELINE = "timeline"
     BAR = "bar"
     LINE = "line"
+    SCENE = "scene"
+    """Shapes in space, drawn in three dimensions, for things best seen from every side."""
 
 
 CHARTS = {BoardKind.BAR, BoardKind.LINE}
@@ -42,6 +49,18 @@ class DataPoint:
 
 
 @dataclass(frozen=True, slots=True)
+class Solid:
+    id: str
+    shape: str
+    position: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    size: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    colour: str = COLOURS[0]
+    label: str = ""
+    detail: str = ""
+    spin: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Board:
     title: str
     kind: BoardKind
@@ -49,13 +68,14 @@ class Board:
     edges: tuple[Edge, ...] = ()
     points: tuple[DataPoint, ...] = ()
     unit: str = ""
+    solids: tuple[Solid, ...] = ()
 
     def summary(self) -> str:
         """Enough for the next turn to continue the lesson."""
 
         items = [node.label for node in self.nodes] or [
             f"{point.label}={point.value:g}" for point in self.points
-        ]
+        ] or [solid.label or solid.shape for solid in self.solids]
         return f"{self.kind.value} '{self.title}' showing {', '.join(items)}"
 
 
@@ -92,6 +112,42 @@ def _points(raw: list) -> tuple[DataPoint, ...]:
     return tuple(points)
 
 
+def _vector(raw: object, default: tuple[float, float, float], low: float, high: float):
+    try:
+        values = [float(item) for item in raw][:3]  # type: ignore[union-attr]
+    except (TypeError, ValueError):
+        return default
+    if len(values) != 3 or not all(isfinite(value) for value in values):
+        return default
+    return tuple(min(high, max(low, value)) for value in values)
+
+
+def _solids(raw: list) -> tuple[Solid, ...]:
+    solids: dict[str, Solid] = {}
+    for number, item in enumerate(raw[:MAXIMUM_SOLIDS]):
+        identifier = _text(item.get("id"), 40) or f"s{number}"
+        shape = _text(item.get("shape"), 20).casefold()
+        if shape not in SOLID_SHAPES:
+            continue
+        colour = _text(item.get("color") or item.get("colour"), 7)
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", colour):
+            colour = COLOURS[number % len(COLOURS)]
+        solids.setdefault(
+            identifier,
+            Solid(
+                identifier,
+                shape,
+                _vector(item.get("position"), (0.0, 0.0, 0.0), -WORLD_LIMIT, WORLD_LIMIT),
+                _vector(item.get("size"), (1.0, 1.0, 1.0), 0.05, 10.0),
+                colour,
+                _text(item.get("label"), 40),
+                _text(item.get("detail"), 110),
+                item.get("spin") is True,
+            ),
+        )
+    return tuple(solids.values())
+
+
 def parse_board(source: str) -> Board | None:
     """Read the model's JSON. Anything unusable yields None rather than an error."""
 
@@ -99,6 +155,12 @@ def parse_board(source: str) -> Board | None:
         data = json.loads(source.strip().removeprefix("```json").strip("`").strip())
         kind = BoardKind(str(data.get("kind", "")).casefold())
         title = _text(data.get("title"), 80) or "Whiteboard"
+        if kind is BoardKind.SCENE:
+            solids = _solids(data.get("solids") or [])
+            if not solids:
+                return None
+            edges = _edges(data.get("edges") or [], {solid.id for solid in solids})
+            return Board(title, kind, edges=edges, solids=solids)
         if kind in CHARTS:
             points = _points(data.get("points") or [])
             if not points:
