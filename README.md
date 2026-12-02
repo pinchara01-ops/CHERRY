@@ -696,7 +696,7 @@ A Windows-first cursor-side MCP companion
 
 | Area | Used here |
 |---|---|
-| Languages | Python (20,210 lines), HTML (294 lines) |
+| Languages | Python (20,327 lines), HTML (294 lines) |
 | Desktop | Qt (PySide6) |
 | Integration | Model Context Protocol |
 | Security | system keyring |
