@@ -71,6 +71,7 @@ from cherry.ui.companion import Companion
 from cherry.ui.cursor_palette import CursorPalette
 from cherry.ui.extras import Extras
 from cherry.ui.files_tab import FilesTab
+from cherry.ui.growing_input import GrowingTextEdit
 from cherry.ui.instruction_panel import InstructionPanel
 from cherry.ui.memory_dialog import MemoryDialog
 from cherry.ui.movable import Positions
@@ -339,11 +340,10 @@ class CherryMainWindow(QMainWindow):
         mode_row.addWidget(self.recording_input)
         mode_row.addStretch()
 
-        self.prompt_input = QTextEdit()
+        self.prompt_input = GrowingTextEdit()
         self.prompt_input.setPlaceholderText(
             "Ask a question, say next, or tell CHERRY what to do..."
         )
-        self.prompt_input.setMaximumHeight(150)
 
         action_row = QHBoxLayout()
         self.run_button = QPushButton("Run with CHERRY")
