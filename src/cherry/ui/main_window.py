@@ -731,6 +731,7 @@ class CherryMainWindow(QMainWindow):
         offers.toggled.connect(self.character_tab.offer_input.setChecked)
         menu.addSeparator()
         menu.addAction("Live dashboard", self.open_dashboard)
+        menu.addAction("Share dashboard link", self.share_dashboard)
         menu.addAction("Gravity shelf", self.extras.toggle_shelf)
         menu.addAction("New live portal", self.extras.new_portal)
         menu.addAction("Watch a classmate's portal", self.extras.watch_room)
@@ -1628,6 +1629,30 @@ class CherryMainWindow(QMainWindow):
             return
         QDesktopServices.openUrl(QUrl(link))
         self._notice(f"Live dashboard: {link}", seconds=8)
+
+    def share_dashboard(self) -> None:
+        """A read-only link for other devices on this network; asks first."""
+
+        if self.dashboard.shared_link:
+            self.dashboard.unshare()
+            self._notice("Dashboard sharing is off.", seconds=6)
+            return
+        answer = QMessageBox.question(
+            self, "Share dashboard",
+            "Anyone on this network who has the link can watch counts, errors and timings "
+            "(never requests, replies or screen text). Choosing this again turns it off.\n\n"
+            "Share it?",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self.dashboard.start()
+            link = self.dashboard.share()
+        except OSError as error:
+            self._notice(f"Could not share the dashboard: {error}", seconds=8)
+            return
+        QGuiApplication.clipboard().setText(link)
+        self._notice(f"Link copied: {link}", seconds=12)
 
     # --- shelf, portals and flow ---
 
