@@ -289,7 +289,7 @@ The model replies in plain text with tags that `runtime/reply.py` strips and val
 |---|---|
 | `[POINT:e12:label]`, `[POINT:x,y:label]`, `[POINT:none]` | Move the pointer to one control |
 | `[BOX:…]`, `[CIRCLE:…]`, `[ARROW:…]` | Draw up to six marks |
-| `[BOARD]{json}[/BOARD]` | Flow, mind map, timeline, bar or line chart |
+| `[BOARD]{json}[/BOARD]` | Flow, mind map, timeline, bar or line chart, or a 3D scene |
 | `[GOAL:…]`, `[TASK:done]` | Update the task |
 | `[REMEMBER:…]` | Keep a note, only if the user's request asks |
 | `[STICKY:…]`, `[REMIND:minutes:…]` | Note or reminder, only if the user's request asks |
@@ -515,7 +515,9 @@ See [docs/whackiest.md](docs/whackiest.md).
   control to click, with only a short tag at the control, so menus stay visible
 - On-screen highlights, circles and arrows: ask CHERRY to highlight something or give a tour
 - A **whiteboard** beside your page: ask "teach me unit 2" or "draw this as a flowchart".
-  It draws flowcharts, mind maps, timelines, bar and line charts, and **Next** continues the
+  It draws flowcharts, mind maps, timelines, bar and line charts, and **3D scenes** (molecules, orbits,
+  anatomy, buildings, geometry: press **Open 3D view** to turn and zoom it in your browser,
+  drawn locally with a bundled three.js, nothing loaded from the internet), and **Next** continues the
   lesson. It reads only what is visible, so scroll the document as you go
 - **Show CHERRY in recordings** for demos; the model's screenshot still leaves CHERRY out
 - **Move any box** out of the way by dragging it; the whiteboard, instruction panel, offers
