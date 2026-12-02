@@ -452,6 +452,11 @@ computer opens `http://127.0.0.1:8765/` and updates every second:
 | Active users and devices | This computer plus devices watching an open study room |
 | Live log | Time, kind, action, outcome and duration |
 
+**Sharing it.** Pick **Share dashboard link** in the companion menu and confirm. CHERRY copies a
+read-only link such as `http://192.168.x.x:PORT/s/<secret>/` for devices on the same network;
+without the secret path nothing is served, and picking the item again turns sharing off. The
+shared page shows only counts, errors and timings.
+
 To see it move, open the dashboard and do any five things, for example press **New sticky
 note** a few times. Only metadata is recorded (never requests, replies, screen text or keys),
 in `%LOCALAPPDATA%\CHERRY\events.jsonl`. The dashboard is not reachable from the network.
