@@ -34,10 +34,14 @@ border-radius:6px;padding:6px 9px;font-size:12px;display:none;z-index:2}
 </style></head><body>
 <header><h1>CHERRY observability</h1><span id="status">Connecting...</span></header>
 <section class="tiles">
-<div class="card"><div class="label">Actions per minute</div><div class="value" id="rpm">-</div>
+<div class="card"><div class="label">Requests per minute</div><div class="value" id="rpm">-</div>
 <div class="note" id="rpm-note"></div></div>
-<div class="card"><div class="label">Errors, last hour</div><div class="value" id="errors">-</div>
-<div class="note" id="errors-note"></div></div>
+<div class="card"><div class="label">Failed requests, last hour</div>
+<div class="value" id="errors">-</div><div class="note" id="errors-note"></div></div>
+<div class="card"><div class="label">Error rate, last hour</div>
+<div class="value" id="rate">-</div><div class="note" id="rate-note"></div></div>
+<div class="card"><div class="label">Average latency</div>
+<div class="value" id="average">-</div><div class="note" id="average-note"></div></div>
 <div class="card"><div class="label">Typical latency (median)</div>
 <div class="value" id="median">-</div><div class="note" id="median-note"></div></div>
 <div class="card"><div class="label">Slow latency (95th percentile)</div>
@@ -129,6 +133,11 @@ async function poll(){
     byId("rpm-note").textContent = d.requests_last_minute + " model request(s) in that minute";
     byId("errors").textContent = d.errors_last_hour;
     byId("errors-note").textContent = "of " + d.actions_last_hour + " action(s)";
+    byId("rate").textContent = d.error_rate_hour + "%";
+    byId("rate-note").textContent = d.error_rate_minute + "% in the last minute";
+    byId("average").textContent = duration(d.latency_ms.average);
+    byId("average-note").textContent = "model requests: " +
+      duration(d.latency_ms.request_average);
     byId("median").textContent = duration(d.latency_ms.median);
     byId("median-note").textContent = "model requests: " +
       duration(d.latency_ms.request_median);

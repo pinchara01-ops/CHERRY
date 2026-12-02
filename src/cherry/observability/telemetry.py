@@ -148,14 +148,21 @@ class Telemetry:
         timed = [event for event in events if event.milliseconds is not None]
         requests = [e.milliseconds for e in timed if e.kind is Kind.REQUEST][-LATENCY_SAMPLES:]
         every = [event.milliseconds for event in timed][-LATENCY_SAMPLES:]
+        failed_hour = sum(e.outcome is Outcome.ERROR for e in hour)
+        failed_minute = sum(e.outcome is Outcome.ERROR for e in minute)
         return {
             "now": now,
             "uptime_seconds": round(now - self.started),
             "actions_last_minute": len(minute),
             "requests_last_minute": sum(e.kind is Kind.REQUEST for e in minute),
-            "errors_last_hour": sum(e.outcome is Outcome.ERROR for e in hour),
+            "errors_last_minute": failed_minute,
+            "errors_last_hour": failed_hour,
             "actions_last_hour": len(hour),
+            "error_rate_minute": round(failed_minute / len(minute) * 100, 1) if minute else 0.0,
+            "error_rate_hour": round(failed_hour / len(hour) * 100, 1) if hour else 0.0,
             "latency_ms": {
+                "average": round(sum(every) / len(every), 1) if every else None,
+                "request_average": round(sum(requests) / len(requests), 1) if requests else None,
                 "median": percentile(every, 0.5),
                 "p95": percentile(every, 0.95),
                 "request_median": percentile(requests, 0.5),

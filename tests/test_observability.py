@@ -41,6 +41,9 @@ def test_rates_errors_and_latency_are_counted() -> None:
     assert seen["latency_ms"]["median"] == 300 and seen["latency_ms"]["p95"] == 900
     assert seen["latency_ms"]["request_median"] == 900
     assert sum(seen["actions"]) == 6 and sum(seen["errors"]) == 1
+    assert seen["latency_ms"]["average"] == 380 and seen["latency_ms"]["request_average"] == 900
+    assert seen["error_rate_hour"] == 16.7 and seen["error_rate_minute"] == 0.0
+    assert seen["errors_last_minute"] == 0
     assert seen["events"][0]["name"] == "note added"
     clock.now += 7200
     assert telemetry.snapshot()["errors_last_hour"] == 0
