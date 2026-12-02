@@ -3,13 +3,13 @@ from PySide6.QtGui import QCursor, QGuiApplication
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
 from cherry.desktop.capture import exclude_from_capture
+from cherry.ui.growing_input import GrowingTextEdit
 
 
 class CursorPalette(QWidget):
@@ -18,7 +18,7 @@ class CursorPalette(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("cursorPalette")
-        self.setFixedSize(510, 132)
+        self.setFixedWidth(510)
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.Tool
@@ -32,7 +32,7 @@ class CursorPalette(QWidget):
                 border: 1px solid #ff6b8a;
                 border-radius: 16px;
             }
-            QLineEdit {
+            QTextEdit {
                 background: #421829;
                 color: #fff4ec;
                 border: 1px solid #713047;
@@ -60,9 +60,12 @@ class CursorPalette(QWidget):
         header.addStretch()
         header.addWidget(hint)
 
-        self.prompt_input = QLineEdit()
-        self.prompt_input.setPlaceholderText("Ask, say next, or tell me what to do...")
-        self.prompt_input.returnPressed.connect(self._submit)
+        self.prompt_input = GrowingTextEdit(submit_on_enter=True, minimum_lines=1)
+        self.prompt_input.setPlaceholderText(
+            "Ask, say next, or tell me what to do... (Shift+Enter for a new line)"
+        )
+        self.prompt_input.submitted.connect(self._submit)
+        self.prompt_input.textChanged.connect(self._resize)
 
         action_row = QHBoxLayout()
         send_button = QPushButton("Send")
@@ -76,6 +79,15 @@ class CursorPalette(QWidget):
         layout.addWidget(self.prompt_input)
         layout.addLayout(action_row)
 
+    def _resize(self) -> None:
+        """Grow with the text, and stay on screen."""
+
+        self.adjustSize()
+        screen = self.screen() or QGuiApplication.primaryScreen()
+        if screen:
+            bounds = screen.availableGeometry()
+            self.move(self.x(), max(bounds.top(), min(self.y(), bounds.bottom() - self.height())))
+
     def summon(self) -> None:
         cursor_position = QCursor.pos()
         screen = QGuiApplication.screenAt(cursor_position) or QGuiApplication.primaryScreen()
@@ -87,6 +99,7 @@ class CursorPalette(QWidget):
         x = max(bounds.left(), x)
         y = max(bounds.top(), y)
         self.move(x, y)
+        self._resize()
         self.show()
         exclude_from_capture(int(self.winId()))
         self.raise_()
@@ -94,7 +107,7 @@ class CursorPalette(QWidget):
         self.prompt_input.setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     def _submit(self) -> None:
-        prompt = self.prompt_input.text().strip()
+        prompt = self.prompt_input.toPlainText().strip()
         if not prompt:
             return
         self.submitted.emit(prompt)
