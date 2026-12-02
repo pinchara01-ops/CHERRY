@@ -62,6 +62,7 @@ def run() -> int:
     )
     application.aboutToQuit.connect(window.room.stop)
     application.aboutToQuit.connect(window.dashboard.stop)
+    application.aboutToQuit.connect(window.scene_viewer.stop)
     window.pill.summon()
     hotkey = WindowsGlobalHotkey(application, window.summon_cursor_palette)
     hotkey_registered = hotkey.register()

@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from cherry.core.board import BoardKind
 from cherry.core.models import ScreenPermission
 from cherry.core.observation import Rect
 from cherry.core.shapes import Shape, ShapeKind
@@ -62,6 +63,7 @@ from cherry.runtime.preferences import Look, Personality, Preferences
 from cherry.runtime.shelf import ShelfStore
 from cherry.runtime.skills import Skill, SkillBook, SkillStopped, replay
 from cherry.runtime.speech import spoken_text
+from cherry.scene.viewer import SceneViewer
 from cherry.sharing.render import board_picture, screen_picture
 from cherry.sharing.room import StudyRoom
 from cherry.ui.add_provider_dialog import AddProviderDialog
@@ -151,6 +153,9 @@ class CherryMainWindow(QMainWindow):
         self.annotations = AnnotationOverlay()
         self.whiteboard = Whiteboard(self.positions)
         self.whiteboard.next_requested.connect(self._next_lesson_step)
+        self.scene_viewer = SceneViewer()
+        self._scene_board = None  # the newest 3D scene, kept for the Open 3D view button
+        self.whiteboard.scene_requested.connect(self.open_scene)
         self.drawing: TurnResult | None = None
         self._drawing_window: ActiveWindow | None = None
         self._drawing_deadline = 0.0
@@ -1125,6 +1130,10 @@ class CherryMainWindow(QMainWindow):
         on_left = bool(centres) and (
             sum(point.x() for point in centres) / len(centres) > area.center().x()
         )
+        if result.board.kind is BoardKind.SCENE:
+            self._scene_board = result.board
+            if self.scene_viewer.link:  # a page is already open: it picks up the new scene
+                self.scene_viewer.present(result.board)
         self.whiteboard.present(result.board, result.text, area, on_left)
 
     def _next_lesson_step(self) -> None:
@@ -1620,6 +1629,19 @@ class CherryMainWindow(QMainWindow):
             {"name": f"Device {address}", "role": "study room viewer"}
             for address in self.room.viewers()
         ]
+
+    def open_scene(self) -> None:
+        """Open the newest 3D scene in the browser; it is served to this computer only."""
+
+        board = self._scene_board
+        if not board:
+            return
+        try:
+            link = self.scene_viewer.present(board)
+        except OSError as error:
+            self._notice(f"Could not start the 3D view: {error}", seconds=8)
+            return
+        QDesktopServices.openUrl(QUrl(link))
 
     def open_dashboard(self) -> None:
         try:

@@ -67,7 +67,13 @@ def system_prompt(permission: ScreenPermission, style: str = "") -> str:
         '{"kind":"flow"|"mindmap"|"timeline","title":"..","nodes":[{"id":"a",'
         '"label":"..","detail":".."}],"edges":[{"from":"a","to":"b","label":".."}]}. '
         'For numbers: {"kind":"bar"|"line","title":"..","unit":"..",'
-        '"points":[{"label":"..","value":3}]}. Use at most 10 nodes, short labels and '
+        '"points":[{"label":"..","value":3}]}. For things best understood in space or from '
+        'every side (molecules, orbits, anatomy, architecture, geometry, data structures), '
+        'use a 3D scene: {"kind":"scene","title":"..","solids":[{"id":"a","shape":"box"|'
+        '"sphere"|"cylinder"|"cone"|"torus"|"plane","position":[x,y,z],"size":[w,h,d],'
+        '"color":"#rrggbb","label":"..","detail":"..","spin":false}],"edges":[{"from":"a",'
+        '"to":"b"}]}. Y is up; keep positions within 10 units and use at most 16 solids. '
+        'The user presses Open 3D view to turn it. Use at most 10 nodes, short labels and '
         "details under 12 words. Chart only numbers visible on screen or given by the "
         "user, and never invent data.\n"
         "When teaching, cover one idea per turn in under 120 words of plain language, "
