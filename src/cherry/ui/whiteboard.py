@@ -146,6 +146,23 @@ def _mindmap(board: Board, width: float) -> tuple[list, float]:
     return items, y + MARGIN - 10
 
 
+def _scene(board: Board, width: float) -> tuple[list, float]:
+    """The parts of a 3D scene as a list; the shapes themselves open in the browser."""
+
+    items: list = []
+    y = float(MARGIN)
+    intro = Node("scene", "3D scene: " + board.title, "Opens in your browser to turn and zoom")
+    card = _card(intro, MARGIN, y, width - 2 * MARGIN, strong=True)
+    items.append(card)
+    y = card.box.bottom() + GAP
+    for solid in board.solids:
+        node = Node(solid.id, solid.label or solid.shape, solid.detail or solid.shape)
+        card = _card(node, MARGIN, y, width - 2 * MARGIN)
+        items.append(card)
+        y = card.box.bottom() + 10
+    return items, y + MARGIN - 10
+
+
 def arrange(board: Board, width: float) -> tuple[list, float]:
     """Drawing items in the order they appear, and the height they need."""
 
@@ -155,6 +172,8 @@ def arrange(board: Board, width: float) -> tuple[list, float]:
         return _timeline(board, width)
     if board.kind is BoardKind.MINDMAP:
         return _mindmap(board, width)
+    if board.kind is BoardKind.SCENE:
+        return _scene(board, width)
     if board.kind is BoardKind.BAR:
         return list(board.points), MARGIN * 2 + len(board.points) * 44
     return list(board.points), 300
@@ -332,6 +351,7 @@ class Whiteboard(QWidget):
     """Never takes focus, so the page being studied stays the active window."""
 
     next_requested = Signal()
+    scene_requested = Signal()
 
     def __init__(self, positions: Positions | None = None) -> None:
         super().__init__()
@@ -354,6 +374,7 @@ class Whiteboard(QWidget):
             "QPushButton:hover { background: #a82346; }"
         )
         self._full_height = 0
+        self.scene_open = False
 
         self.title = QLabel()
         self.title.setObjectName("title")
@@ -388,11 +409,16 @@ class Whiteboard(QWidget):
 
         self.next_button = QPushButton("Next  →")
         self.next_button.clicked.connect(self.next_requested)
+        self.scene_button = QPushButton("Open 3D view")
+        self.scene_button.setToolTip("Turn and zoom this scene in your browser")
+        self.scene_button.clicked.connect(self.scene_requested)
+        self.scene_button.hide()
         footer = QHBoxLayout()
         hint = self.hint = QLabel("Ctrl+Alt+Space to ask a question")
         hint.setStyleSheet("color: #7a5563; font: 9pt 'Segoe UI';")
         footer.addWidget(hint)
         footer.addStretch()
+        footer.addWidget(self.scene_button)
         footer.addWidget(self.next_button)
 
         layout = QVBoxLayout(self)
@@ -409,6 +435,7 @@ class Whiteboard(QWidget):
         self.folded = folded
         for widget in (self.scroll, self.hint, self.next_button):
             widget.setVisible(not folded)
+        self.scene_button.setVisible(not folded and self.scene_open)
         self.fold_button.setText("□" if folded else "–")
         self.layout().activate()  # forget the hidden widgets' minimum size first
         height = self.layout().minimumSize().height() if folded else self._full_height
@@ -420,6 +447,7 @@ class Whiteboard(QWidget):
         width = max(420, min(580, int(area.width() * 0.4)))
         height = area.height() - 90
         x = area.left() + 12 if on_left else area.right() - width - 12
+        self.scene_open = board.kind is BoardKind.SCENE
         self.set_folded(False)
         self.setGeometry(x, area.top() + 12, width, height)
         self.mover.restore()
