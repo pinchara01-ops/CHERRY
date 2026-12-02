@@ -125,7 +125,7 @@ function cell(row, text, className){
 }
 async function poll(){
   try{
-    const response = await fetch("/data", {cache:"no-store"});
+    const response = await fetch("data", {cache:"no-store"});
     if(!response.ok) throw new Error();
     const d = await response.json();
     byId("status").textContent = "Live · updated " + clock(d.now);

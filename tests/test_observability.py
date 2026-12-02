@@ -90,6 +90,31 @@ def test_five_actions_show_on_the_dashboard_at_once() -> None:
         dashboard.stop()
 
 
+def test_shared_link_works_only_with_its_secret_and_stops_when_unshared() -> None:
+    telemetry = Telemetry()
+    dashboard = Dashboard(telemetry, port=0)
+    dashboard.start()
+    try:
+        shared = dashboard.share()
+        port = shared.split(":")[2].split("/")[0]
+        secret = shared.rstrip("/").rsplit("/", 1)[1]
+        base = f"http://127.0.0.1:{port}"
+        telemetry.record(Kind.ACTION, "shared action")
+        assert b"CHERRY observability" in fetch(f"{base}/s/{secret}/")[1]
+        assert json.loads(fetch(f"{base}/s/{secret}/data")[1])["actions_last_minute"] == 1
+        assert fetch(f"{base}/")[0] == 404 and fetch(f"{base}/data")[0] == 404
+        assert fetch(f"{base}/s/wrong/data")[0] == 404
+        assert dashboard.share() == shared
+        dashboard.unshare()
+        assert dashboard.shared_link == ""
+        try:
+            assert fetch(f"{base}/s/{secret}/data")[0] != 200
+        except OSError:
+            pass  # the port is closed: nobody can reach it any more
+    finally:
+        dashboard.stop()
+
+
 def test_study_room_viewers_count_as_devices() -> None:
     room = StudyRoom()
     link = room.start(host="127.0.0.1")
