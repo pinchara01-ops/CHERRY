@@ -446,9 +446,9 @@ computer opens `http://127.0.0.1:8765/` and updates every second:
 
 | Shown | Meaning |
 |---|---|
-| Actions per minute | Everything CHERRY did: requests, tool calls, voice, skills and your clicks |
-| Errors | Failures in the last hour, with a chart for the last five minutes |
-| Latency | Median and 95th percentile, overall and for model requests; consent waiting excluded |
+| Requests per minute | Everything CHERRY did: model requests, tool calls, voice, skills and your clicks |
+| Failed requests and error rate | Failures in the last hour and as a percentage (also for the last minute), with a chart for the last five minutes |
+| Latency | Average, median and 95th percentile, overall and for model requests; consent waiting excluded |
 | Active users and devices | This computer plus devices watching an open study room |
 | Live log | Time, kind, action, outcome and duration |
 
