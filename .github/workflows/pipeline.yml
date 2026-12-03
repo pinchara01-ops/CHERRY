@@ -43,7 +43,6 @@ jobs:
       # Identifiers, not secrets. The token is the secret.
       VERCEL_ORG_ID: team_CIJOt3JCM0u5mrIwkRp0yWND
       VERCEL_PROJECT_ID: prj_3t81d7KUbmE3uqAZvGDq7O0FHfK1
-      SITE_URL: https://contactmikasa.org
     steps:
       - uses: actions/checkout@v4
       - name: Stamp the page with this commit
@@ -57,7 +56,8 @@ jobs:
             echo "::error::Add the VERCEL_TOKEN repository secret to enable deployment."
             exit 1
           fi
-          npx --yes vercel@50.37.3 deploy --prod --yes --token "$VERCEL_TOKEN"
+          url=$(npx --yes vercel@50.37.3 deploy --prod --yes --token "$VERCEL_TOKEN")
+          echo "SITE_URL=$url" >> "$GITHUB_ENV"
       - name: Confirm the commit is live
         run: |
           for attempt in $(seq 1 20); do
