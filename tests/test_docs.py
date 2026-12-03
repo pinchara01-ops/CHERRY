@@ -22,7 +22,7 @@ def test_the_tool_catalogue_matches_the_code() -> None:
 def test_every_documented_page_link_exists() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
 
-    for page in ("docs/mcp-tools.md", "docs/whackiest.md"):
+    for page in ("docs/mcp-tools.md",):
         assert page in readme and (ROOT / page).is_file()
 
 

@@ -387,22 +387,6 @@ Every push is linted and tested on Windows. On `main`, a passing run stamps the 
 website, deploys it, then polls `/version.json` until that commit is served. The Windows build
 runs beside it and is kept as an artifact. Deployments run one at a time.
 
-#### Repository tools
-
-```mermaid
-flowchart LR
-    staged["git add"] --> hook["Commit hooks<br/>whackiest/hooks.py"]
-    hook --> classify["Classify staged diff<br/>rules, optional model"]
-    classify --> message["Suggested message<br/>you edit and approve"]
-    push["Push to main"] --> action["README action"]
-    action --> scan["Scan repository<br/>and problem statement"]
-    scan --> category["Choose category<br/>and fitting sections"]
-    category --> readme["Rewrite only the<br/>marked README block"]
-```
-
-The hooks and generator use only the Python standard library, so they work in other
-repositories. Details: [docs/whackiest.md](docs/whackiest.md).
-
 #### Concurrency
 
 | Thread | Work |
@@ -427,7 +411,6 @@ after 120 seconds.
 | `files/` | Shared-folder search and reading |
 | `sharing/` | Study room server, viewer page and pictures |
 | `observability/` | Event log, metrics and dashboard |
-| `../../whackiest/` | Commit hooks and README generator |
 | `ui/` | Windows, companion, boxes, portals, ghost layer |
 
 #### Extension points
@@ -474,26 +457,11 @@ flowchart LR
 ```
 
 A failing test stops the deployment. To watch it: edit any line in `site/index.html`, commit
-to `main`, open the **Actions** tab, then reload [contactmikasa.org](https://contactmikasa.org).
-The footer and [`/version.json`](https://contactmikasa.org/version.json) show the deployed
-commit.
+to `main`, open the **Actions** tab, then reload the website. Its footer and `/version.json`
+show the deployed commit.
 
 Deployment needs one repository secret, `VERCEL_TOKEN`
 (**Settings → Secrets and variables → Actions**).
-
-## Commit and README tools
-
-[`whackiest/`](whackiest) adds two reusable tools:
-
-- **Commit hooks** that read staged changes and suggest a message such as
-  `unbreak: resolve client issue`, for you to review and edit
-- A **GitHub Action** that keeps a README section suited to each project's kind
-
-```powershell
-python -m whackiest install
-```
-
-See [docs/whackiest.md](docs/whackiest.md).
 
 ## Features
 
@@ -678,44 +646,3 @@ Extension points: `desktop/environment.py` (another desktop backend or richer ac
 - OAuth browser handshakes are not automatic. Remote MCP bearer tokens are supported.
 - Detection of risky clicks is best effort; see Safety.
 - Memory is a recent-history list, not a search over everything you have ever asked.
-
-<!-- whackiest:start -->
-<!-- Generated for a desktop application (mentions desktop; uses Qt (PySide6)). Edit outside these markers; this block is rewritten automatically. -->
-
-## Overview
-
-A Windows-first cursor-side MCP companion
-
-**Category:** Desktop application
-
-## Usage
-
-| Command | What it does |
-|---|---|
-| `cherry` | runs cherry.__main__:main |
-
-## Tech stack
-
-| Area | Used here |
-|---|---|
-| Languages | Python (20,210 lines), HTML (294 lines) |
-| Desktop | Qt (PySide6) |
-| Integration | Model Context Protocol |
-| Security | system keyring |
-| Test | pytest |
-| Tool | Ruff |
-
-## Configuration
-
-Environment variables read by the code:
-
-- `ANTHROPIC_API_KEY`
-- `OPENAI_API_KEY`
-- `WHACK_AI`
-- `WHACK_MODEL`
-
-## Testing
-
-33 test files, run with pytest.
-
-<!-- whackiest:end -->
